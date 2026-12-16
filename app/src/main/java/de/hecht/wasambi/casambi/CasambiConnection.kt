@@ -26,7 +26,7 @@ import java.security.MessageDigest
 import java.util.UUID
 
 /**
- * The unit continues a previous session and therefore doesn't start a key exchange.
+ * The unit continues a previous session that we don't know and therefore doesn't start a key exchange.
  *
  * Android keeps the link to a device open for about four seconds after the last app disconnected,
  * and reuses it if someone connects in the meantime. The unit doesn't notice any of this.
@@ -37,6 +37,7 @@ class StaleLinkException : IOException("The unit still uses a previous session")
 class CasambiConnection(
     private val device: BluetoothDevice,
     private val key: NetworkKey?,
+    private val sessions: SessionStore,
 ) {
     /** Messages from the unit. Closed with an [IOException] when the connection is lost. */
     private val notifications = Channel<ByteArray>(Channel.UNLIMITED)
@@ -46,15 +47,22 @@ class CasambiConnection(
     private var pendingOperation: CompletableDeferred<ByteArray>? = null
 
     private var session: Session? = null
-    private var sentPackets = FIRST_DATA_PACKET
-    private var sentOperations = 1
+
+    /** A packet that was received before the session was established. */
+    private var firstPacket: ByteArray? = null
+    private var nextPacket = FIRST_DATA_PACKET
+
+    /** The packet numbers below this are marked as used in [sessions]. */
+    private var reservedPackets = 0
 
     private class Session(
         val gatt: BluetoothGatt,
         val characteristic: BluetoothGattCharacteristic,
-        val cipher: PacketCipher,
+        val transportKey: ByteArray,
         val nonce: ByteArray,
-    )
+    ) {
+        val cipher = PacketCipher(transportKey)
+    }
 
     /**
      * Connects and then reports unit states until the connection is lost or the coroutine is
@@ -81,6 +89,7 @@ class CasambiConnection(
             this.session = session
             Log.i(TAG, "Connected to ${device.address}")
             onConnected()
+            firstPacket?.let { handlePacket(session, it, onReport) }
             for (packet in notifications) {
                 handlePacket(session, packet, onReport)
             }
@@ -96,9 +105,20 @@ class CasambiConnection(
     suspend fun send(operation: Operation) {
         operationLock.withLock {
             val session = session ?: throw IOException("Not connected")
-            val packet = byteArrayOf(PACKET_OPERATION) + operation.encode(sentOperations++)
-            write(session, sentPackets++, packet)
+            reservePackets(session, RESERVED_PACKETS)
+            val number = nextPacket++
+            write(session, number, byteArrayOf(PACKET_OPERATION) + operation.encode(origin = number))
         }
+    }
+
+    /**
+     * A packet number must never be used twice with the same key. Reserving several of them at once
+     * avoids writing to the storage for each packet.
+     */
+    private fun reservePackets(session: Session, count: Int) {
+        if (nextPacket < reservedPackets) return
+        reservedPackets = nextPacket + count
+        sessions.save(device.address, SavedSession(session.transportKey, session.nonce, reservedPackets))
     }
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -122,14 +142,16 @@ class CasambiConnection(
         }
 
         // The device starts the key exchange as soon as notifications are enabled.
-        val devicePublicKey = receiveHandshakePacket(PACKET_PUBLIC_KEY)
-        if (devicePublicKey.size < 65) throw StaleLinkException()
+        val devicePublicKey = notifications.receive()
+        if (devicePublicKey.firstOrNull() != PACKET_PUBLIC_KEY || devicePublicKey.size !in PUBLIC_KEY_PACKET_SIZES) {
+            return resumeSession(gatt, characteristic, devicePublicKey) ?: throw StaleLinkException()
+        }
         val keyExchange = KeyExchange()
         val transportKey = keyExchange.deriveTransportKey(devicePublicKey.copyOfRange(1, 65))
         write(gatt, characteristic, byteArrayOf(PACKET_PUBLIC_KEY) + keyExchange.publicKey + 1)
-        receiveHandshakePacket(PACKET_KEY_EXCHANGED)
+        if (notifications.receive().firstOrNull() != PACKET_KEY_EXCHANGED) throw IOException("Key exchange failed")
 
-        val session = Session(gatt, characteristic, PacketCipher(transportKey), nonce)
+        val session = Session(gatt, characteristic, transportKey, nonce)
         if (key != null) {
             val digest = MessageDigest.getInstance("SHA-256").run {
                 update(key.bytes)
@@ -143,13 +165,27 @@ class CasambiConnection(
                 throw IOException("Authentication failed", e)
             }
         }
+        reservePackets(session, 0)
         return session
     }
 
-    private suspend fun receiveHandshakePacket(type: Byte): ByteArray {
-        val packet = notifications.receive()
-        if (packet.firstOrNull() != type) throw StaleLinkException()
-        return packet
+    /** Continues our previous session if [packet] belongs to it. */
+    private fun resumeSession(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        packet: ByteArray,
+    ): Session? {
+        val saved = sessions.load(device.address) ?: return null
+        val session = Session(gatt, characteristic, saved.transportKey, saved.nonce)
+        try {
+            open(session, packet)
+        } catch (_: GeneralSecurityException) {
+            return null
+        }
+        Log.i(TAG, "Resuming the previous session")
+        firstPacket = packet
+        nextPacket = saved.nextPacket
+        return session
     }
 
     private fun handlePacket(session: Session, packet: ByteArray, onReport: (UnitReport) -> Unit) {
@@ -257,6 +293,12 @@ class CasambiConnection(
 
         const val AUTH_PACKET = 1
         const val FIRST_DATA_PACKET = 2
+
+        /** Units ignore packets if they miss too many before: 100 are fine, 200 are not. */
+        const val RESERVED_PACKETS = 20
+
+        /** Type, two coordinates and possibly flags. */
+        val PUBLIC_KEY_PACKET_SIZES = 65..66
 
         val AUTH_UUID: UUID = UUID.fromString("c9ffde48-ca5a-0001-ab83-8f519b482f77")
         val CLIENT_CONFIGURATION_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")

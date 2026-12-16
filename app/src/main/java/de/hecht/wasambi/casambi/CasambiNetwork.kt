@@ -52,6 +52,7 @@ data class NetworkState(
 class CasambiNetwork(
     val address: String,
     private val store: NetworkStore,
+    private val sessions: SessionStore,
     private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow(NetworkState())
@@ -108,7 +109,7 @@ class CasambiNetwork(
         config: NetworkConfig,
         onConnected: () -> Unit,
     ) = coroutineScope {
-        val connection = CasambiConnection(device, config.key)
+        val connection = CasambiConnection(device, config.key, sessions)
         val sender = launch(start = CoroutineStart.LAZY) { sendOperations(connection) }
         try {
             connection.run(

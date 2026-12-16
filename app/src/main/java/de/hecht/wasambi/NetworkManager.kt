@@ -17,6 +17,7 @@ import androidx.annotation.RequiresPermission
 import de.hecht.wasambi.casambi.CasambiNetwork
 import de.hecht.wasambi.casambi.CasambiScanner
 import de.hecht.wasambi.casambi.NetworkStore
+import de.hecht.wasambi.casambi.SessionStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.channels.awaitClose
@@ -40,6 +41,7 @@ import java.io.IOException
 class NetworkManager(private val context: Context) {
     private val scope = MainScope()
     private val store = NetworkStore(context)
+    private val sessions = SessionStore(context)
     private val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
 
     private val _bluetoothEnabled = MutableStateFlow(true)
@@ -126,7 +128,7 @@ class NetworkManager(private val context: Context) {
     private fun connect(device: BluetoothDevice): CasambiNetwork {
         val address = device.address
         val network = _networks.value.find { it.address == address }
-            ?: CasambiNetwork(address, store, scope).also { new -> _networks.update { it + new } }
+            ?: CasambiNetwork(address, store, sessions, scope).also { new -> _networks.update { it + new } }
         if (address !in connections) connections[address] = scope.launch { network.run(device) }
         return network
     }
@@ -135,6 +137,7 @@ class NetworkManager(private val context: Context) {
     fun forget(network: CasambiNetwork) {
         scope.launch {
             store.forget(network.address)
+            sessions.forget(network.address)
             // The running scan finds it again.
             _networks.update { it - network }
             connections.remove(network.address)?.cancel()
