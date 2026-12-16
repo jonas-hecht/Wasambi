@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-package de.hecht.wasambi.schedule
+package de.hecht.wasambi
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -18,17 +18,15 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
-import de.hecht.wasambi.MainActivity
-import de.hecht.wasambi.R
-import de.hecht.wasambi.wasambi
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.ZoneId
+
+/** Turns a light on or off, or toggles it if [on] is null. */
+data class SwitchCommand(val light: LightId, val on: Boolean?)
 
 /** Switches lights while the app is in the background. */
-class ScheduleService : Service() {
+class SwitchService : Service() {
     private val scope = MainScope()
     private var running = 0
 
@@ -38,20 +36,17 @@ class ScheduleService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notification = Notification.Builder(this, createChannel(CHANNEL_RUNNING))
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(getString(R.string.schedule_running))
+            .setContentTitle(getString(R.string.switching_lights))
             .build()
         startForeground(NOTIFICATION_RUNNING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
 
-        val from = Instant.ofEpochMilli(intent?.getLongExtra(EXTRA_FROM, 0) ?: 0)
-        val until = Instant.ofEpochMilli(intent?.getLongExtra(EXTRA_UNTIL, 0) ?: 0)
-        val events = wasambi.schedules.schedules.value
-            .latestEvents(from.minusMillis(1), until, ZoneId.systemDefault())
+        val commands = intent?.let(::readCommands).orEmpty()
         running++
         scope.launch {
-            events.map { event -> launch { run(event) } }.forEach { it.join() }
+            commands.map { command -> launch { run(command) } }.forEach { it.join() }
             running--
             if (running == 0) {
-                wakeLock(this@ScheduleService).run { if (isHeld) release() }
+                wakeLock(this@SwitchService).run { if (isHeld) release() }
                 stopSelf()
             }
         }
@@ -59,21 +54,25 @@ class ScheduleService : Service() {
     }
 
     @SuppressLint("MissingPermission") // start() checks it.
-    private suspend fun run(event: ScheduleEvent) {
-        val (network, unitId) = event.schedule
-        val success = wasambi.networks.switchLight(network, unitId, event.on)
-        Log.i(TAG, "Turning unit $unitId ${if (event.on) "on" else "off"}: success=$success")
-        // One notification per light, which disappears as soon as a later event succeeds.
-        val notificationTag = "$network/$unitId"
+    private suspend fun run(command: SwitchCommand) {
+        val isOn = wasambi.networks.switchLight(command)
+        Log.i(TAG, "$command: on=$isOn")
+        wasambi.widgets.onSwitched(command.light, isOn)
+        // The user looks at the widget after toggling a light there, but not when a schedule runs.
+        if (command.on != null) notifyAboutFailure(command.light, command.on, failed = isOn == null)
+    }
+
+    /** There is one notification per light, which disappears as soon as a later command succeeds. */
+    private suspend fun notifyAboutFailure(light: LightId, on: Boolean, failed: Boolean) {
         val notificationManager = getSystemService(NotificationManager::class.java)
-        if (success) {
-            notificationManager.cancel(notificationTag, NOTIFICATION_FAILED)
+        if (!failed) {
+            notificationManager.cancel(light.toString(), NOTIFICATION_FAILED)
         } else {
-            val name = wasambi.networks.lightName(network, unitId) ?: getString(R.string.unknown_light)
+            val name = wasambi.networks.lightName(light) ?: getString(R.string.unknown_light)
             val notification = Notification.Builder(this, createChannel(CHANNEL_FAILED))
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(
-                    getString(if (event.on) R.string.schedule_on_failed else R.string.schedule_off_failed, name),
+                    getString(if (on) R.string.schedule_on_failed else R.string.schedule_off_failed, name),
                 )
                 .setContentText(getString(R.string.schedule_failed_reason))
                 .setContentIntent(
@@ -86,7 +85,7 @@ class ScheduleService : Service() {
                 )
                 .setAutoCancel(true)
                 .build()
-            notificationManager.notify(notificationTag, NOTIFICATION_FAILED, notification)
+            notificationManager.notify(light.toString(), NOTIFICATION_FAILED, notification)
         }
     }
 
@@ -106,9 +105,12 @@ class ScheduleService : Service() {
     }
 
     companion object {
-        private const val TAG = "ScheduleService"
-        private const val EXTRA_FROM = "from"
-        private const val EXTRA_UNTIL = "until"
+        private const val TAG = "SwitchService"
+        private const val EXTRA_LIGHTS = "lights"
+        private const val EXTRA_ACTIONS = "actions"
+        private const val ACTION_OFF = 0
+        private const val ACTION_ON = 1
+        private const val ACTION_TOGGLE = 2
         private const val CHANNEL_RUNNING = "running"
         private const val CHANNEL_FAILED = "failed"
         private const val NOTIFICATION_RUNNING = 1
@@ -119,25 +121,50 @@ class ScheduleService : Service() {
 
         private fun wakeLock(context: Context): PowerManager.WakeLock = wakeLock
             ?: context.getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Wasambi:schedule")
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Wasambi:switch")
                 .apply { setReferenceCounted(false) }
                 .also { wakeLock = it }
 
-        /** Runs everything that is scheduled in the given time span, including its boundaries. */
-        fun start(context: Context, from: Instant, until: Instant) {
+        /** @return false if the app isn't allowed to use Bluetooth */
+        fun start(context: Context, commands: List<SwitchCommand>): Boolean {
             if (context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
                 PackageManager.PERMISSION_GRANTED
             ) {
                 Log.w(TAG, "Bluetooth permission is missing")
-                return
+                return false
             }
             // Otherwise the phone may fall asleep before the light is switched.
             wakeLock(context.applicationContext).acquire(WAKE_LOCK_TIMEOUT_MS)
             context.startForegroundService(
-                Intent(context, ScheduleService::class.java)
-                    .putExtra(EXTRA_FROM, from.toEpochMilli())
-                    .putExtra(EXTRA_UNTIL, until.toEpochMilli()),
+                Intent(context, SwitchService::class.java)
+                    .putExtra(EXTRA_LIGHTS, commands.map { it.light.toString() }.toTypedArray())
+                    .putExtra(
+                        EXTRA_ACTIONS,
+                        commands.map {
+                            when (it.on) {
+                                true -> ACTION_ON
+                                false -> ACTION_OFF
+                                null -> ACTION_TOGGLE
+                            }
+                        }.toIntArray(),
+                    ),
             )
+            return true
+        }
+
+        private fun readCommands(intent: Intent): List<SwitchCommand> {
+            val lights = intent.getStringArrayExtra(EXTRA_LIGHTS).orEmpty()
+            val actions = intent.getIntArrayExtra(EXTRA_ACTIONS) ?: return emptyList()
+            return lights.zip(actions.toList()) { light, action ->
+                SwitchCommand(
+                    light = LightId.parse(light),
+                    on = when (action) {
+                        ACTION_ON -> true
+                        ACTION_OFF -> false
+                        else -> null
+                    },
+                )
+            }
         }
     }
 }

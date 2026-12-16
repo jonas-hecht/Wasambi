@@ -178,14 +178,23 @@ class CasambiNetwork(
         enqueue(Operation.setState(light.id, state))
     }
 
-    /** Waits for a connection and switches the light until it reports the desired state. */
-    suspend fun switchLight(unitId: Int, on: Boolean) {
+    /**
+     * Waits for a connection and switches the light until it reports the desired state.
+     *
+     * @param on null to toggle the light
+     * @return whether the light is on now
+     */
+    suspend fun switchLight(unitId: Int, on: Boolean?): Boolean {
+        var target = on
         while (true) {
             val light = state.first { it.status == NetworkStatus.CONNECTED && it.light(unitId)?.online == true }
                 .light(unitId) ?: continue
-            if (light.isOn == on) return
-            setPower(light, on)
-            withTimeoutOrNull(CONFIRMATION_TIMEOUT_MS) { state.first { it.light(unitId)?.isOn == on } }
+            // The state that the light had before we tried to switch it for the first time counts.
+            val desired = target ?: !light.isOn
+            target = desired
+            if (light.isOn == desired) return desired
+            setPower(light, desired)
+            withTimeoutOrNull(CONFIRMATION_TIMEOUT_MS) { state.first { it.light(unitId)?.isOn == desired } }
         }
     }
 

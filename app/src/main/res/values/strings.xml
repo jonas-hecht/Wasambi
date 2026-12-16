@@ -51,11 +51,19 @@
     <string name="cancel">Cancel</string>
     <string name="ok">OK</string>
 
-    <string name="channel_running">Running schedules</string>
+    <string name="channel_running">Switching lights</string>
     <string name="channel_failed">Failed schedules</string>
-    <string name="schedule_running">Switching lights…</string>
+    <string name="switching_lights">Switching lights…</string>
     <string name="schedule_on_failed">%1$s couldn\'t be turned on</string>
     <string name="schedule_off_failed">%1$s couldn\'t be turned off</string>
     <string name="schedule_failed_reason">The light wasn\'t reachable via Bluetooth.</string>
     <string name="unknown_light">A light</string>
+
+    <string name="widget_label">Lights</string>
+    <string name="widget_description">Turn your lights on and off</string>
+    <string name="widget_empty">Tap here and log in to see your lights</string>
+    <string name="widget_example">Light</string>
+    <string name="switching">Switching…</string>
+    <string name="not_reachable">Not reachable</string>
+    <string name="unknown_state">Tap to switch</string>
 </resources>

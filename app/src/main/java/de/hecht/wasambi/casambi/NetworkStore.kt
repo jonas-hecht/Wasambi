@@ -18,6 +18,16 @@ import java.io.File
 class NetworkStore(context: Context) {
     private val directory = File(context.noBackupFilesDir, "networks")
 
+    /** The configurations of all known networks by address. */
+    suspend fun loadAll(): Map<String, NetworkConfig> = withContext(Dispatchers.IO) {
+        directory.listFiles().orEmpty()
+            // "0123456789ab.json" belongs to the address "01:23:45:67:89:AB".
+            .map { it.nameWithoutExtension.uppercase().chunked(2).joinToString(":") }
+            .sorted()
+            .mapNotNull { address -> load(address)?.let { address to it } }
+            .toMap()
+    }
+
     suspend fun load(address: String): NetworkConfig? = withContext(Dispatchers.IO) {
         val file = file(address)
         if (!file.exists()) return@withContext null

@@ -36,7 +36,7 @@ import java.io.IOException
 
 /**
  * Knows the networks in reach and decides when to be connected to them: while the user interface is
- * visible and while a schedule switches a light. Must only be used on the main thread.
+ * visible and while a schedule or the widget switches a light. Must only be used on the main thread.
  */
 class NetworkManager(private val context: Context) {
     private val scope = MainScope()
@@ -52,7 +52,7 @@ class NetworkManager(private val context: Context) {
 
     private var search: Job? = null
     private var pendingStop: Job? = null
-    private var scheduledCommands = 0
+    private var runningCommands = 0
     private val connections = mutableMapOf<String, Job>()
 
     /** Searches for networks and connects to them until some time after [stop] is called. */
@@ -85,26 +85,34 @@ class NetworkManager(private val context: Context) {
     /**
      * Switches a light of a known network, whether the user interface is visible or not.
      *
-     * @return whether the light confirmed it
+     * @return whether the light is on now, or null if it couldn't be switched
      */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    suspend fun switchLight(address: String, unitId: Int, on: Boolean): Boolean {
-        if (adapter?.isEnabled != true || store.load(address) == null) return false
-        scheduledCommands++
+    suspend fun switchLight(command: SwitchCommand): Boolean? {
+        val (address, unitId) = command.light
+        if (adapter?.isEnabled != true || store.load(address) == null) return null
+        // Nobody wants to wait for long after pressing a button.
+        val timeout = if (command.on == null) TOGGLE_TIMEOUT_MS else SCHEDULE_TIMEOUT_MS
+        runningCommands++
         try {
             val network = connect(adapter.getRemoteDevice(address))
-            return withTimeoutOrNull(SWITCH_TIMEOUT_MS) { network.switchLight(unitId, on) } != null
+            return withTimeoutOrNull(timeout) { network.switchLight(unitId, command.on) }
         } finally {
-            scheduledCommands--
+            runningCommands--
             closeUnusedConnections()
         }
     }
 
-    suspend fun lightName(address: String, unitId: Int): String? =
-        store.load(address)?.units?.find { it.id == unitId }?.name
+    suspend fun lightName(light: LightId): String? =
+        store.load(light.network)?.units?.find { it.id == light.unitId }?.name
+
+    /** The names of all lights in networks that the user has logged in to, whether in reach or not. */
+    suspend fun knownLights(): List<Pair<LightId, String>> = store.loadAll().flatMap { (address, config) ->
+        config.units.filter { it.fixture.isLight }.map { LightId(address, it.id) to it.name }
+    }
 
     private fun closeUnusedConnections() {
-        if (search == null && scheduledCommands == 0) closeConnections()
+        if (search == null && runningCommands == 0) closeConnections()
     }
 
     private fun closeConnections() {
@@ -167,6 +175,7 @@ class NetworkManager(private val context: Context) {
         /** Must be below the 10 seconds after which Android freezes apps in the background. */
         const val STOP_DELAY_MS = 5_000L
 
-        const val SWITCH_TIMEOUT_MS = 60_000L
+        const val SCHEDULE_TIMEOUT_MS = 60_000L
+        const val TOGGLE_TIMEOUT_MS = 15_000L
     }
 }

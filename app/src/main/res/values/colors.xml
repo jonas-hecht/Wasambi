@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<resources>
+    <color name="widget_on">@android:color/system_primary_light</color>
+    <color name="widget_on_text">@android:color/system_on_primary_light</color>
+    <color name="widget_off">@android:color/system_surface_container_highest_light</color>
+    <color name="widget_off_text">@android:color/system_on_surface_light</color>
+</resources>

@@ -7,8 +7,12 @@ package de.hecht.wasambi.schedule
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import de.hecht.wasambi.LightId
+import de.hecht.wasambi.SwitchCommand
+import de.hecht.wasambi.SwitchService
 import de.hecht.wasambi.wasambi
 import java.time.Instant
+import java.time.ZoneId
 
 /** Runs due schedules, and updates the alarm when it was lost or the clock has changed. */
 class ScheduleReceiver : BroadcastReceiver() {
@@ -16,7 +20,15 @@ class ScheduleReceiver : BroadcastReceiver() {
         val now = Instant.now()
         if (intent.action == ACTION_RUN) {
             val due = Instant.ofEpochMilli(intent.getLongExtra(EXTRA_TIME, now.toEpochMilli()))
-            ScheduleService.start(context, due, maxOf(due, now))
+            // The start of the time span is exclusive.
+            val events = context.wasambi.schedules.schedules.value
+                .latestEvents(due.minusMillis(1), maxOf(due, now), ZoneId.systemDefault())
+            if (events.isNotEmpty()) {
+                SwitchService.start(
+                    context,
+                    events.map { SwitchCommand(LightId(it.schedule.network, it.schedule.unitId), it.on) },
+                )
+            }
         }
         context.wasambi.schedules.setAlarm(now)
     }
