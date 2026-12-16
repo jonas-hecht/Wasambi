@@ -1,0 +1,240 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+package de.hecht.wasambi.casambi
+
+import android.Manifest
+import android.bluetooth.BluetoothDevice
+import android.util.Log
+import androidx.annotation.RequiresPermission
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.IOException
+
+data class Light(
+    val unit: UnitConfig,
+    val state: UnitState,
+    val online: Boolean = false,
+    private val on: Boolean = false,
+) {
+    val id: Int get() = unit.id
+    val name: String get() = unit.name
+
+    val isOn: Boolean
+        get() = on && state.isSwitchedOn != false && state.brightness != 0f
+}
+
+enum class NetworkStatus { LOADING, UNREGISTERED, PASSWORD_REQUIRED, LOGGING_IN, CONNECTING, CONNECTED }
+
+enum class LoginError { WRONG_PASSWORD, NOT_REACHABLE }
+
+data class NetworkState(
+    val name: String? = null,
+    val status: NetworkStatus = NetworkStatus.LOADING,
+    val loginError: LoginError? = null,
+    val lights: List<Light> = emptyList(),
+)
+
+/** A Casambi network in reach and the lights in it. Must only be used on the main thread. */
+class CasambiNetwork(
+    val address: String,
+    private val store: NetworkStore,
+    private val scope: CoroutineScope,
+) {
+    private val _state = MutableStateFlow(NetworkState())
+    val state: StateFlow<NetworkState> = _state.asStateFlow()
+
+    private var password = CompletableDeferred<String>()
+
+    /** The latest command for each unit that hasn't been sent yet. */
+    private val pendingOperations = LinkedHashMap<Int, Operation>()
+    private val operationsAvailable = Channel<Unit>(Channel.CONFLATED)
+
+    /** Units that the user is changing right now and the last report that we ignored for them. */
+    private val held = mutableMapOf<Int, Hold>()
+
+    private class Hold(val job: Job, var report: UnitReport?)
+
+    /** Keeps a connection to the network until cancelled. */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    suspend fun run(device: BluetoothDevice) {
+        val config = store.load(address) ?: logIn() ?: return
+        _state.value = NetworkState(
+            name = config.name,
+            status = NetworkStatus.CONNECTING,
+            lights = config.units.filter { it.fixture.isLight }.map { Light(it, it.fixture.defaultState) },
+        )
+        var staleLinks = 0
+        while (true) {
+            var retryDelay = RECONNECT_DELAY_MS
+            try {
+                connect(device, config) { staleLinks = 0 }
+            } catch (_: StaleLinkException) {
+                // Connecting again too early would keep the link alive forever.
+                staleLinks++
+                retryDelay = LINK_TIMEOUT_MS * staleLinks
+                Log.i(TAG, "Waiting $retryDelay ms for the previous link to $address to close")
+            } catch (e: IOException) {
+                Log.w(TAG, "No connection to $address", e)
+            } finally {
+                pendingOperations.clear()
+                _state.update { state ->
+                    state.copy(
+                        status = NetworkStatus.CONNECTING,
+                        lights = state.lights.map { it.copy(online = false) },
+                    )
+                }
+            }
+            delay(retryDelay)
+        }
+    }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private suspend fun connect(
+        device: BluetoothDevice,
+        config: NetworkConfig,
+        onConnected: () -> Unit,
+    ) = coroutineScope {
+        val connection = CasambiConnection(device, config.key)
+        val sender = launch(start = CoroutineStart.LAZY) { sendOperations(connection) }
+        try {
+            connection.run(
+                onConnected = {
+                    _state.update { it.copy(status = NetworkStatus.CONNECTED) }
+                    sender.start()
+                    onConnected()
+                },
+                onReport = ::onReport,
+            )
+        } finally {
+            sender.cancel()
+        }
+    }
+
+    /** @return null if the cloud doesn't know this network */
+    private suspend fun logIn(): NetworkConfig? {
+        _state.value = NetworkState()
+        var network = try {
+            CasambiCloud.findNetwork(address) ?: return unregistered()
+        } catch (_: IOException) {
+            null
+        }
+        var error: LoginError? = null
+        while (true) {
+            password = CompletableDeferred()
+            _state.value = NetworkState(network?.name, NetworkStatus.PASSWORD_REQUIRED, error)
+            val password = password.await()
+            _state.value = NetworkState(network?.name, NetworkStatus.LOGGING_IN)
+            error = try {
+                network = network ?: CasambiCloud.findNetwork(address) ?: return unregistered()
+                return store.download(address, network.id, password)
+            } catch (_: WrongPasswordException) {
+                LoginError.WRONG_PASSWORD
+            } catch (e: IOException) {
+                Log.w(TAG, "Login failed", e)
+                LoginError.NOT_REACHABLE
+            }
+        }
+    }
+
+    private fun unregistered(): NetworkConfig? {
+        _state.value = NetworkState(status = NetworkStatus.UNREGISTERED)
+        return null
+    }
+
+    fun submitPassword(value: String) {
+        password.complete(value)
+    }
+
+    fun setPower(light: Light, on: Boolean) {
+        val fixture = light.unit.fixture
+        val switch = fixture[ControlType.ONOFF]
+        if (fixture[ControlType.DIMMER] == null && switch != null) {
+            setState(light, light.state.with(switch, if (on) 1 else 0))
+        } else {
+            held.remove(light.id)?.job?.cancel()
+            enqueue(if (on) Operation.turnOn(light.id) else Operation.turnOff(light.id))
+        }
+    }
+
+    /** Applies [state] immediately in the UI and sends it to the unit as soon as possible. */
+    fun setState(light: Light, state: UnitState) {
+        updateLight(light.id) { it.copy(state = state, on = true) }
+        hold(light.id)
+        enqueue(Operation.setState(light.id, state))
+    }
+
+    private fun enqueue(operation: Operation) {
+        pendingOperations[operation.unitId] = operation
+        operationsAvailable.trySend(Unit)
+    }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private suspend fun sendOperations(connection: CasambiConnection) {
+        for (signal in operationsAvailable) {
+            while (pendingOperations.isNotEmpty()) {
+                val operation = pendingOperations.remove(pendingOperations.keys.first()) ?: break
+                try {
+                    connection.send(operation)
+                } catch (e: IOException) {
+                    Log.w(TAG, "Failed to send operation", e)
+                }
+                // Dragging a slider would flood the mesh network otherwise.
+                delay(SEND_INTERVAL_MS)
+            }
+        }
+    }
+
+    /**
+     * Ignores reports of a unit for a moment after the user changed it. They lag behind and would
+     * make the controls jump. The last one is applied afterwards.
+     */
+    private fun hold(unitId: Int) {
+        val previous = held.remove(unitId)
+        previous?.job?.cancel()
+        val job = scope.launch {
+            delay(HOLD_MS)
+            held.remove(unitId)?.report?.let(::applyReport)
+        }
+        held[unitId] = Hold(job, previous?.report)
+    }
+
+    private fun onReport(report: UnitReport) {
+        val hold = held[report.unitId]
+        if (hold != null) hold.report = report else applyReport(report)
+    }
+
+    private fun applyReport(report: UnitReport) = updateLight(report.unitId) {
+        it.copy(
+            state = UnitState(it.unit.fixture, report.state),
+            online = report.online,
+            on = report.on,
+        )
+    }
+
+    private fun updateLight(id: Int, transform: (Light) -> Light) = _state.update { state ->
+        state.copy(lights = state.lights.map { if (it.id == id) transform(it) else it })
+    }
+
+    private companion object {
+        const val TAG = "CasambiNetwork"
+        const val RECONNECT_DELAY_MS = 1_000L
+
+        /** Android closes unused links after 4 seconds. */
+        const val LINK_TIMEOUT_MS = 4_500L
+
+        const val SEND_INTERVAL_MS = 100L
+        const val HOLD_MS = 1_000L
+    }
+}
