@@ -18,7 +18,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
-import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,8 +32,6 @@ import de.hecht.wasambi.ui.MessageScreen
 import de.hecht.wasambi.ui.theme.WasambiTheme
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: MainViewModel by viewModels()
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -60,11 +57,11 @@ class MainActivity : ComponentActivity() {
         LifecycleStartEffect(granted) {
             // The permission can also be granted in the system settings.
             granted = hasPermissions()
-            if (granted) viewModel.start()
-            onStopOrDispose { viewModel.stop() }
+            if (granted) wasambi.networks.start()
+            onStopOrDispose { wasambi.networks.stop() }
         }
 
-        val bluetoothEnabled by viewModel.bluetoothEnabled.collectAsStateWithLifecycle()
+        val bluetoothEnabled by wasambi.networks.bluetoothEnabled.collectAsStateWithLifecycle()
         when {
             !granted -> MessageScreen(
                 message = stringResource(R.string.permission_required),
@@ -90,7 +87,7 @@ class MainActivity : ComponentActivity() {
                 onAction = { bluetoothRequest.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) },
             )
 
-            else -> LightsApp(viewModel)
+            else -> LightsApp(wasambi.networks, wasambi.schedules)
         }
     }
 

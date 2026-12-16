@@ -7,11 +7,15 @@ Wasambi stands for "Working Casambi", because the original app works like shit
 
 - Finds all Casambi networks in reach and lists the lights in them
 - Switches lights on and off and changes brightness, color, color temperature and white level
+- Turns lights on and off on a weekly schedule
 
 The network password is only needed once per network. It is exchanged for the network configuration
 in the Casambi cloud and not stored. After that, Wasambi talks to the lights via Bluetooth only and
 works without an internet connection. To load changes that were made with the original app (like new
 or renamed lights), choose "Forget network" in the menu and log in again.
+
+Schedules are stored on the phone and not in the lights. Therefore, the phone has to be turned on and
+near the light at the scheduled time. The app doesn't have to be open.
 
 Only "Evolution" networks are supported, not "Classic" ones.
 
@@ -20,6 +24,7 @@ Only "Evolution" networks are supported, not "Classic" ones.
 `./gradlew :app:installDebug` installs the app, `./gradlew :app:testDebugUnitTest` runs the tests.
 
 - `casambi`: protocol, cloud access and Bluetooth connection
+- `schedule`: storage and execution of schedules
 - `ui`: the Compose user interface
 
 ## License

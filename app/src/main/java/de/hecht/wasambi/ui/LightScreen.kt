@@ -41,6 +41,7 @@ fun LightScreen(
     onBack: () -> Unit,
     onPower: (Boolean) -> Unit,
     onChange: (UnitState) -> Unit,
+    schedules: @Composable () -> Unit,
 ) {
     Scaffold(
         topBar = {
@@ -118,6 +119,7 @@ fun LightScreen(
                     onChange = { onChange(state.litUp().withWhite(it)) },
                 )
             }
+            schedules()
         }
     }
 }

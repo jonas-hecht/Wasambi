@@ -5,7 +5,6 @@
 package de.hecht.wasambi
 
 import android.Manifest
-import android.app.Application
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -15,15 +14,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.util.Log
 import androidx.annotation.RequiresPermission
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import de.hecht.wasambi.casambi.CasambiNetwork
 import de.hecht.wasambi.casambi.CasambiScanner
 import de.hecht.wasambi.casambi.NetworkStore
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,10 +30,17 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = NetworkStore(application)
+/**
+ * Knows the networks in reach and decides when to be connected to them: while the user interface is
+ * visible and while a schedule switches a light. Must only be used on the main thread.
+ */
+class NetworkManager(private val context: Context) {
+    private val scope = MainScope()
+    private val store = NetworkStore(context)
+    private val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
 
     private val _bluetoothEnabled = MutableStateFlow(true)
     val bluetoothEnabled: StateFlow<Boolean> = _bluetoothEnabled.asStateFlow()
@@ -45,19 +48,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _networks = MutableStateFlow(emptyList<CasambiNetwork>())
     val networks: StateFlow<List<CasambiNetwork>> = _networks.asStateFlow()
 
-    private var session: Job? = null
+    private var search: Job? = null
     private var pendingStop: Job? = null
+    private var scheduledCommands = 0
     private val connections = mutableMapOf<String, Job>()
 
     /** Searches for networks and connects to them until some time after [stop] is called. */
     @RequiresPermission(allOf = [Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT])
     fun start() {
         pendingStop?.cancel()
-        if (session?.isActive == true) return
-        session = viewModelScope.launch {
+        if (search != null) return
+        search = scope.launch {
             observeBluetooth().collectLatest { enabled ->
                 _bluetoothEnabled.value = enabled
-                if (enabled) coroutineScope { search(this) }
+                if (enabled) search() else closeConnections()
             }
         }
     }
@@ -68,19 +72,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun stop() {
         pendingStop?.cancel()
-        pendingStop = viewModelScope.launch {
+        pendingStop = scope.launch {
             delay(STOP_DELAY_MS)
-            session?.cancel()
-            session = null
+            search?.cancel()
+            search = null
+            closeUnusedConnections()
         }
     }
 
-    @RequiresPermission(allOf = [Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT])
-    private suspend fun search(scope: CoroutineScope) {
+    /**
+     * Switches a light of a known network, whether the user interface is visible or not.
+     *
+     * @return whether the light confirmed it
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    suspend fun switchLight(address: String, unitId: Int, on: Boolean): Boolean {
+        if (adapter?.isEnabled != true || store.load(address) == null) return false
+        scheduledCommands++
+        try {
+            val network = connect(adapter.getRemoteDevice(address))
+            return withTimeoutOrNull(SWITCH_TIMEOUT_MS) { network.switchLight(unitId, on) } != null
+        } finally {
+            scheduledCommands--
+            closeUnusedConnections()
+        }
+    }
+
+    suspend fun lightName(address: String, unitId: Int): String? =
+        store.load(address)?.units?.find { it.id == unitId }?.name
+
+    private fun closeUnusedConnections() {
+        if (search == null && scheduledCommands == 0) closeConnections()
+    }
+
+    private fun closeConnections() {
+        connections.values.forEach { it.cancel() }
         connections.clear()
+    }
+
+    @RequiresPermission(allOf = [Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT])
+    private suspend fun search() {
         while (true) {
             try {
-                CasambiScanner.scan(getApplication()).collect { connect(it, scope) }
+                CasambiScanner.scan(context).collect { connect(it) }
             } catch (e: IOException) {
                 Log.w(TAG, "Scan failed", e)
             }
@@ -89,17 +123,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    private fun connect(device: BluetoothDevice, scope: CoroutineScope) {
+    private fun connect(device: BluetoothDevice): CasambiNetwork {
         val address = device.address
-        if (address in connections) return
         val network = _networks.value.find { it.address == address }
-            ?: CasambiNetwork(address, store, viewModelScope).also { new -> _networks.update { it + new } }
-        connections[address] = scope.launch { network.run(device) }
+            ?: CasambiNetwork(address, store, scope).also { new -> _networks.update { it + new } }
+        if (address !in connections) connections[address] = scope.launch { network.run(device) }
+        return network
     }
 
     /** Deletes the stored key, so that the password has to be entered again. */
     fun forget(network: CasambiNetwork) {
-        viewModelScope.launch {
+        scope.launch {
             store.forget(network.address)
             // The running scan finds it again.
             _networks.update { it - network }
@@ -108,8 +142,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun observeBluetooth(): Flow<Boolean> = callbackFlow {
-        val context: Context = getApplication()
-        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 trySend(adapter?.isEnabled == true)
@@ -126,10 +158,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.distinctUntilChanged()
 
     private companion object {
-        const val TAG = "MainViewModel"
+        const val TAG = "NetworkManager"
         const val SCAN_RETRY_DELAY_MS = 5_000L
 
         /** Must be below the 10 seconds after which Android freezes apps in the background. */
         const val STOP_DELAY_MS = 5_000L
+
+        const val SWITCH_TIMEOUT_MS = 60_000L
     }
 }

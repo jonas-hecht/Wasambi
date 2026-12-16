@@ -18,8 +18,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
 data class Light(
@@ -175,6 +177,19 @@ class CasambiNetwork(
         enqueue(Operation.setState(light.id, state))
     }
 
+    /** Waits for a connection and switches the light until it reports the desired state. */
+    suspend fun switchLight(unitId: Int, on: Boolean) {
+        while (true) {
+            val light = state.first { it.status == NetworkStatus.CONNECTED && it.light(unitId)?.online == true }
+                .light(unitId) ?: continue
+            if (light.isOn == on) return
+            setPower(light, on)
+            withTimeoutOrNull(CONFIRMATION_TIMEOUT_MS) { state.first { it.light(unitId)?.isOn == on } }
+        }
+    }
+
+    private fun NetworkState.light(id: Int): Light? = lights.find { it.id == id }
+
     private fun enqueue(operation: Operation) {
         pendingOperations[operation.unitId] = operation
         operationsAvailable.trySend(Unit)
@@ -236,5 +251,6 @@ class CasambiNetwork(
 
         const val SEND_INTERVAL_MS = 100L
         const val HOLD_MS = 1_000L
+        const val CONFIRMATION_TIMEOUT_MS = 3_000L
     }
 }

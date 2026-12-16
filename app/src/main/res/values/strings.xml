@@ -34,4 +34,28 @@
     <string name="brightness">Brightness</string>
     <string name="temperature">Color temperature</string>
     <string name="white">White</string>
+
+    <string name="schedules">Schedules</string>
+    <string name="schedules_hint">This phone switches the light, so it has to be nearby at these times.</string>
+    <string name="add">Add</string>
+    <string name="time_span">%1$s – %2$s</string>
+    <string name="every_day">Every day</string>
+    <string name="new_schedule">New schedule</string>
+    <string name="edit_schedule">Edit schedule</string>
+    <string name="turn_on_at">Turn on at</string>
+    <string name="turn_off_at">Turn off at</string>
+    <string name="ends_next_day">Turns off on the next day</string>
+    <string name="times_equal">The times must be different</string>
+    <string name="save">Save</string>
+    <string name="delete">Delete</string>
+    <string name="cancel">Cancel</string>
+    <string name="ok">OK</string>
+
+    <string name="channel_running">Running schedules</string>
+    <string name="channel_failed">Failed schedules</string>
+    <string name="schedule_running">Switching lights…</string>
+    <string name="schedule_on_failed">%1$s couldn\'t be turned on</string>
+    <string name="schedule_off_failed">%1$s couldn\'t be turned off</string>
+    <string name="schedule_failed_reason">The light wasn\'t reachable via Bluetooth.</string>
+    <string name="unknown_light">A light</string>
 </resources>

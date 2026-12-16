@@ -53,18 +53,23 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import de.hecht.wasambi.MainViewModel
+import de.hecht.wasambi.NetworkManager
 import de.hecht.wasambi.R
 import de.hecht.wasambi.casambi.CasambiNetwork
 import de.hecht.wasambi.casambi.Light
 import de.hecht.wasambi.casambi.LoginError
 import de.hecht.wasambi.casambi.NetworkState
 import de.hecht.wasambi.casambi.NetworkStatus
+import de.hecht.wasambi.schedule.Schedule
+import de.hecht.wasambi.schedule.ScheduleStore
+import java.time.DayOfWeek
+import java.time.LocalTime
 import kotlin.math.roundToInt
 
 @Composable
-fun LightsApp(viewModel: MainViewModel) {
-    val networks by viewModel.networks.collectAsStateWithLifecycle()
+fun LightsApp(networkManager: NetworkManager, scheduleStore: ScheduleStore) {
+    val schedules by scheduleStore.schedules.collectAsStateWithLifecycle()
+    val networks by networkManager.networks.collectAsStateWithLifecycle()
     var selectedAddress by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedUnit by rememberSaveable { mutableStateOf<Int?>(null) }
 
@@ -83,11 +88,26 @@ fun LightsApp(viewModel: MainViewModel) {
             onBack = close,
             onPower = { selected.first.setPower(light, it) },
             onChange = { selected.first.setState(light, it) },
-        )
+        ) {
+            ScheduleSection(
+                schedules = schedules.filter { it.network == selectedAddress && it.unitId == light.id },
+                newSchedule = {
+                    Schedule(
+                        network = selected.first.address,
+                        unitId = light.id,
+                        days = DayOfWeek.entries.toSet(),
+                        on = LocalTime.of(18, 0),
+                        off = LocalTime.of(22, 0),
+                    )
+                },
+                onSave = scheduleStore::save,
+                onDelete = scheduleStore::delete,
+            )
+        }
     } else {
         LightList(
             networks = states,
-            onForget = viewModel::forget,
+            onForget = networkManager::forget,
             onSelect = { network, unit ->
                 selectedAddress = network.address
                 selectedUnit = unit.id
