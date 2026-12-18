@@ -13,6 +13,7 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import kotlin.time.Duration.Companion.seconds
 
 class ScheduleTest {
     private val zone = ZoneId.of("Europe/Berlin")
@@ -77,5 +78,14 @@ class ScheduleTest {
     @Test
     fun `survives being stored`() {
         assertEquals(workdays, Schedule.fromJson(JSONObject(workdays.toJson().toString())))
+        val rampUp = workdays.copy(rampUp = 90.seconds)
+        assertEquals(rampUp, Schedule.fromJson(JSONObject(rampUp.toJson().toString())))
+    }
+
+    @Test
+    fun `reads schedules from before the ramp up existed`() {
+        val json = JSONObject(workdays.toJson().toString())
+        assertNull(json.opt("rampUp"))
+        assertNull(Schedule.fromJson(json).rampUp)
     }
 }

@@ -26,7 +26,13 @@ class ScheduleReceiver : BroadcastReceiver() {
             if (events.isNotEmpty()) {
                 SwitchService.start(
                     context,
-                    events.map { SwitchCommand(LightId(it.schedule.network, it.schedule.unitId), it.on) },
+                    events.map {
+                        SwitchCommand(
+                            light = LightId(it.schedule.network, it.schedule.unitId),
+                            on = it.on,
+                            rampUp = it.schedule.rampUp.takeIf { _ -> it.on },
+                        )
+                    },
                 )
             }
         }

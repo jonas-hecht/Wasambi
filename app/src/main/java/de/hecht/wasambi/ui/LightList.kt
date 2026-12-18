@@ -91,6 +91,7 @@ fun LightsApp(networkManager: NetworkManager, scheduleStore: ScheduleStore) {
         ) {
             ScheduleSection(
                 schedules = schedules.filter { it.network == selectedAddress && it.unitId == light.id },
+                canDim = light.state.brightness != null,
                 newSchedule = {
                     Schedule(
                         network = selected.first.address,

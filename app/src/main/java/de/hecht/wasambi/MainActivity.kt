@@ -57,8 +57,9 @@ class MainActivity : ComponentActivity() {
         LifecycleStartEffect(granted) {
             // The permission can also be granted in the system settings.
             granted = hasPermissions()
-            if (granted) wasambi.networks.start()
-            onStopOrDispose { wasambi.networks.stop() }
+            val started = granted
+            if (started) wasambi.networks.start()
+            onStopOrDispose { if (started) wasambi.networks.stop() }
         }
 
         val bluetoothEnabled by wasambi.networks.bluetoothEnabled.collectAsStateWithLifecycle()

@@ -29,7 +29,10 @@ class Operation(val unitId: Int, val opCode: OpCode, val payload: ByteArray) {
 
         fun setState(unitId: Int, state: UnitState) = Operation(unitId, OpCode.SetState, state.bytes)
 
-        fun turnOff(unitId: Int) = Operation(unitId, OpCode.SetLevel, byteArrayOf(0))
+        fun turnOff(unitId: Int) = setLevel(unitId, 0)
+
+        /** @param level 0 to 255 */
+        fun setLevel(unitId: Int, level: Int) = Operation(unitId, OpCode.SetLevel, byteArrayOf(level.toByte()))
 
         /** Level 255 with the "restore last level" flag. */
         fun turnOn(unitId: Int) = Operation(unitId, OpCode.SetLevel, byteArrayOf(0xFF.toByte(), 5))

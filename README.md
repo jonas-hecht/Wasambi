@@ -7,7 +7,7 @@ Wasambi stands for "Working Casambi", because the original app works like shit
 
 - Finds all Casambi networks in reach and lists the lights in them
 - Switches lights on and off and changes brightness, color, color temperature and white level
-- Turns lights on and off on a weekly schedule
+- Turns lights on and off on a weekly schedule, optionally brightening them gradually, e.g. to wake up
 - Offers a home screen widget with a button for each light
 
 The network password is only needed once per network. It is exchanged for the network configuration
@@ -16,7 +16,8 @@ works without an internet connection. To load changes that were made with the or
 or renamed lights), choose "Forget network" in the menu and log in again.
 
 Schedules are stored on the phone and not in the lights. Therefore, the phone has to be turned on and
-near the light at the scheduled time. The app doesn't have to be open.
+near the light at the scheduled time. The app doesn't have to be open. When a light brightens
+gradually, the phone sends each step, so it has to stay near the light until it's done.
 
 The widget shows the last known state of each light. It doesn't notice when a light is switched by
 something else while the app is closed, but pressing the button always toggles the actual state.

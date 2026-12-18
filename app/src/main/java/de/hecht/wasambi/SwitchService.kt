@@ -17,13 +17,21 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 
-/** Turns a light on or off, or toggles it if [on] is null. */
-data class SwitchCommand(val light: LightId, val on: Boolean?)
+/**
+ * Turns a light on or off, or toggles it if [on] is null.
+ *
+ * @param rampUp see [Schedule.rampUp][de.hecht.wasambi.schedule.Schedule.rampUp]
+ */
+data class SwitchCommand(val light: LightId, val on: Boolean?, val rampUp: Duration? = null)
 
 /** Switches lights while the app is in the background. */
 class SwitchService : Service() {
@@ -46,7 +54,7 @@ class SwitchService : Service() {
             commands.map { command -> launch { run(command) } }.forEach { it.join() }
             running--
             if (running == 0) {
-                wakeLock(this@SwitchService).run { if (isHeld) release() }
+                releaseWakeLock()
                 stopSelf()
             }
         }
@@ -115,9 +123,28 @@ class SwitchService : Service() {
         private const val CHANNEL_FAILED = "failed"
         private const val NOTIFICATION_RUNNING = 1
         private const val NOTIFICATION_FAILED = 2
-        private const val WAKE_LOCK_TIMEOUT_MS = 120_000L
+
+        private const val EXTRA_RAMPS = "ramps"
+
+        /** Enough to connect and to ramp up a light. */
+        private val WAKE_LOCK_TIMEOUT = 2.minutes
 
         private var wakeLock: PowerManager.WakeLock? = null
+        private var wakeLockUntil = 0L
+
+        /** Keeps the phone awake for at least [duration], even if it was already kept awake before. */
+        private fun holdWakeLock(context: Context, duration: Duration) {
+            val until = SystemClock.elapsedRealtime() + duration.inWholeMilliseconds
+            if (until <= wakeLockUntil) return
+            wakeLockUntil = until
+            // This replaces the previous timeout.
+            wakeLock(context).acquire(duration.inWholeMilliseconds)
+        }
+
+        private fun releaseWakeLock() {
+            wakeLockUntil = 0
+            wakeLock?.run { if (isHeld) release() }
+        }
 
         private fun wakeLock(context: Context): PowerManager.WakeLock = wakeLock
             ?: context.getSystemService(PowerManager::class.java)
@@ -134,7 +161,10 @@ class SwitchService : Service() {
                 return false
             }
             // Otherwise the phone may fall asleep before the light is switched.
-            wakeLock(context.applicationContext).acquire(WAKE_LOCK_TIMEOUT_MS)
+            holdWakeLock(
+                context.applicationContext,
+                WAKE_LOCK_TIMEOUT + (commands.mapNotNull { it.rampUp }.maxOrNull() ?: Duration.ZERO),
+            )
             context.startForegroundService(
                 Intent(context, SwitchService::class.java)
                     .putExtra(EXTRA_LIGHTS, commands.map { it.light.toString() }.toTypedArray())
@@ -147,7 +177,8 @@ class SwitchService : Service() {
                                 null -> ACTION_TOGGLE
                             }
                         }.toIntArray(),
-                    ),
+                    )
+                    .putExtra(EXTRA_RAMPS, commands.map { it.rampUp?.inWholeMilliseconds ?: 0 }.toLongArray()),
             )
             return true
         }
@@ -155,7 +186,9 @@ class SwitchService : Service() {
         private fun readCommands(intent: Intent): List<SwitchCommand> {
             val lights = intent.getStringArrayExtra(EXTRA_LIGHTS).orEmpty()
             val actions = intent.getIntArrayExtra(EXTRA_ACTIONS) ?: return emptyList()
-            return lights.zip(actions.toList()) { light, action ->
+            val ramps = intent.getLongArrayExtra(EXTRA_RAMPS) ?: LongArray(lights.size)
+            return lights.indices.map { i ->
+                val (light, action) = lights[i] to actions[i]
                 SwitchCommand(
                     light = LightId.parse(light),
                     on = when (action) {
@@ -163,6 +196,7 @@ class SwitchService : Service() {
                         ACTION_OFF -> false
                         else -> null
                     },
+                    rampUp = ramps[i].takeIf { it > 0 }?.milliseconds,
                 )
             }
         }

@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,11 +52,16 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 import java.util.Locale
+import kotlin.math.roundToInt
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /** Lists the [schedules] of a light and lets the user edit them. */
 @Composable
 fun ScheduleSection(
     schedules: List<Schedule>,
+    canDim: Boolean,
     newSchedule: () -> Schedule,
     onSave: (Schedule) -> Unit,
     onDelete: (Schedule) -> Unit,
@@ -84,6 +92,7 @@ fun ScheduleSection(
     edited?.let { schedule ->
         ScheduleDialog(
             initial = schedule,
+            canDim = canDim,
             isNew = schedules.none { it.id == schedule.id },
             onSave = {
                 edited = null
@@ -121,6 +130,13 @@ private fun ScheduleItem(schedule: Schedule, onClick: () -> Unit, onEnable: (Boo
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            schedule.rampUp?.let {
+                Text(
+                    text = stringResource(R.string.ramp_up_duration, formatDuration(it)),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         Switch(checked = schedule.enabled, onCheckedChange = onEnable)
     }
@@ -129,6 +145,7 @@ private fun ScheduleItem(schedule: Schedule, onClick: () -> Unit, onEnable: (Boo
 @Composable
 private fun ScheduleDialog(
     initial: Schedule,
+    canDim: Boolean,
     isNew: Boolean,
     onSave: (Schedule) -> Unit,
     onDelete: () -> Unit,
@@ -142,7 +159,10 @@ private fun ScheduleDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(if (isNew) R.string.new_schedule else R.string.edit_schedule)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 DaySelection(schedule.days, onChange = { schedule = schedule.copy(days = it) })
                 TimeRow(stringResource(R.string.turn_on_at), schedule.on) { pickingOn = true }
                 TimeRow(stringResource(R.string.turn_off_at), schedule.off) { pickingOff = true }
@@ -151,6 +171,7 @@ private fun ScheduleDialog(
                 } else if (schedule.endsOnNextDay) {
                     Text(stringResource(R.string.ends_next_day))
                 }
+                if (canDim) RampUpSetting(schedule.rampUp) { schedule = schedule.copy(rampUp = it) }
             }
         },
         confirmButton = {
@@ -212,6 +233,56 @@ private fun DaySelection(selected: Set<DayOfWeek>, onChange: (Set<DayOfWeek>) ->
                 )
             }
         }
+    }
+}
+
+/** The durations that the user can choose from. */
+private val RAMP_UP_STEPS = listOf(10.seconds, 15.seconds, 20.seconds, 30.seconds, 45.seconds) +
+    listOf(1.0, 1.5, 2.0, 3.0, 4.0, 5.0).map { it.minutes }
+
+private val DEFAULT_RAMP_UP = 1.minutes
+
+@Composable
+private fun RampUpSetting(rampUp: Duration?, onChange: (Duration?) -> Unit) {
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(rampUp != null) { onChange(if (it) DEFAULT_RAMP_UP else null) }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.ramp_up),
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(checked = rampUp != null, onCheckedChange = null)
+        }
+        if (rampUp != null) {
+            Text(
+                text = stringResource(R.string.ramp_up_duration, formatDuration(rampUp)),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Slider(
+                value = RAMP_UP_STEPS.indices.minBy { (RAMP_UP_STEPS[it] - rampUp).absoluteValue }.toFloat(),
+                onValueChange = { onChange(RAMP_UP_STEPS[it.roundToInt()]) },
+                valueRange = 0f..RAMP_UP_STEPS.lastIndex.toFloat(),
+                steps = RAMP_UP_STEPS.size - 2,
+            )
+        }
+    }
+}
+
+@Composable
+private fun formatDuration(duration: Duration): String {
+    val minutes = duration.inWholeMinutes.toInt()
+    val seconds = (duration.inWholeSeconds % 60).toInt()
+    return when {
+        minutes == 0 -> stringResource(R.string.duration_seconds, seconds)
+        seconds == 0 -> stringResource(R.string.duration_minutes, minutes)
+        else -> stringResource(R.string.duration_minutes_seconds, minutes, seconds)
     }
 }
 

@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Knows the networks in reach and decides when to be connected to them: while the user interface is
@@ -51,13 +53,20 @@ class NetworkManager(private val context: Context) {
     val networks: StateFlow<List<CasambiNetwork>> = _networks.asStateFlow()
 
     private var search: Job? = null
+
+    /**
+     * How many screens are visible. A new screen may become visible before the previous one is
+     * hidden, for example when a notification is tapped.
+     */
+    private var users = 0
     private var pendingStop: Job? = null
     private var runningCommands = 0
     private val connections = mutableMapOf<String, Job>()
 
-    /** Searches for networks and connects to them until some time after [stop] is called. */
+    /** Searches for networks and connects to them until some time after each call has been followed by [stop]. */
     @RequiresPermission(allOf = [Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT])
     fun start() {
+        users++
         pendingStop?.cancel()
         if (search != null) return
         search = scope.launch {
@@ -73,6 +82,8 @@ class NetworkManager(private val context: Context) {
      * had a quick look at another app or rotated the phone.
      */
     fun stop() {
+        users--
+        if (users > 0) return
         pendingStop?.cancel()
         pendingStop = scope.launch {
             delay(STOP_DELAY_MS)
@@ -93,10 +104,11 @@ class NetworkManager(private val context: Context) {
         if (adapter?.isEnabled != true || store.load(address) == null) return null
         // Nobody wants to wait for long after pressing a button.
         val timeout = if (command.on == null) TOGGLE_TIMEOUT_MS else SCHEDULE_TIMEOUT_MS
+        val rampUp = command.rampUp ?: Duration.ZERO
         runningCommands++
         try {
             val network = connect(adapter.getRemoteDevice(address))
-            return withTimeoutOrNull(timeout) { network.switchLight(unitId, command.on) }
+            return withTimeoutOrNull(timeout.milliseconds + rampUp) { network.switchLight(unitId, command.on, command.rampUp) }
         } finally {
             runningCommands--
             closeUnusedConnections()

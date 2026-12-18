@@ -22,7 +22,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.mapNotNull
 import java.io.IOException
+import kotlin.math.roundToInt
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 data class Light(
     val unit: UnitConfig,
@@ -68,6 +73,9 @@ class CasambiNetwork(
     private val held = mutableMapOf<Int, Hold>()
 
     private class Hold(val job: Job, var report: UnitReport?)
+
+    /** Units whose brightness is rising right now, see [rampUp]. */
+    private val ramps = mutableMapOf<Int, Job>()
 
     /** Keeps a connection to the network until cancelled. */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -161,6 +169,7 @@ class CasambiNetwork(
     }
 
     fun setPower(light: Light, on: Boolean) {
+        ramps.remove(light.id)?.cancel()
         val fixture = light.unit.fixture
         val switch = fixture[ControlType.ONOFF]
         if (fixture[ControlType.DIMMER] == null && switch != null) {
@@ -173,6 +182,7 @@ class CasambiNetwork(
 
     /** Applies [state] immediately in the UI and sends it to the unit as soon as possible. */
     fun setState(light: Light, state: UnitState) {
+        ramps.remove(light.id)?.cancel()
         updateLight(light.id) { it.copy(state = state, on = true) }
         hold(light.id)
         enqueue(Operation.setState(light.id, state))
@@ -182,21 +192,70 @@ class CasambiNetwork(
      * Waits for a connection and switches the light until it reports the desired state.
      *
      * @param on null to toggle the light
+     * @param rampUp see [Schedule.rampUp][de.hecht.wasambi.schedule.Schedule.rampUp]
      * @return whether the light is on now
      */
-    suspend fun switchLight(unitId: Int, on: Boolean?): Boolean {
+    suspend fun switchLight(unitId: Int, on: Boolean?, rampUp: Duration? = null): Boolean {
         var target = on
         while (true) {
-            val light = state.first { it.status == NetworkStatus.CONNECTED && it.light(unitId)?.online == true }
-                .light(unitId) ?: continue
+            val light = reachableLight(unitId)
             // The state that the light had before we tried to switch it for the first time counts.
             val desired = target ?: !light.isOn
             target = desired
             if (light.isOn == desired) return desired
+            if (desired && rampUp != null && light.state.brightness != null) return rampUp(unitId, rampUp)
             setPower(light, desired)
             withTimeoutOrNull(CONFIRMATION_TIMEOUT_MS) { state.first { it.light(unitId)?.isOn == desired } }
         }
     }
+
+    /**
+     * Raises the brightness evenly from 0 to 100 %. Stops if somebody else switches the light in the
+     * meantime, because they probably want something else.
+     *
+     * @return whether the light is on afterwards
+     */
+    private suspend fun rampUp(unitId: Int, duration: Duration): Boolean {
+        val ramp = scope.launch {
+            val start = TimeSource.Monotonic.markNow()
+            // There is no point in sending the same level twice.
+            val interval = maxOf(RAMP_INTERVAL, duration / MAX_LEVEL)
+            var sentLevel = 0
+            var wasOn = false
+            var finalAttempts = 0
+            while (true) {
+                // If the connection is lost, the brightness jumps to where it should be by now.
+                val light = reachableLight(unitId)
+                val reportedLevel = (light.state.brightness ?: 0f) * MAX_LEVEL
+                if (wasOn && !light.isOn || light.isOn && reportedLevel > sentLevel + RAMP_TOLERANCE) {
+                    Log.i(TAG, "Unit $unitId was switched by somebody else while ramping up")
+                    break
+                }
+                wasOn = wasOn || light.isOn
+                val progress = (start.elapsedNow() / duration).coerceAtMost(1.0)
+                if (progress == 1.0) {
+                    // The last level may have been lost on the way.
+                    if (light.isOn && reportedLevel == MAX_LEVEL.toFloat() || finalAttempts++ == FINAL_ATTEMPTS) break
+                }
+                sentLevel = (progress * MAX_LEVEL).roundToInt().coerceAtLeast(1)
+                enqueue(Operation.setLevel(unitId, sentLevel))
+                delay(if (progress == 1.0) CONFIRMATION_TIMEOUT_MS.milliseconds else interval)
+            }
+        }
+        ramps.put(unitId, ramp)?.cancel()
+        try {
+            ramp.join()
+        } finally {
+            ramp.cancel()
+            ramps.remove(unitId, ramp)
+        }
+        return state.value.light(unitId)?.isOn == true
+    }
+
+    /** Waits until the light can be switched. */
+    private suspend fun reachableLight(unitId: Int): Light = state
+        .mapNotNull { state -> state.light(unitId)?.takeIf { state.status == NetworkStatus.CONNECTED && it.online } }
+        .first()
 
     private fun NetworkState.light(id: Int): Light? = lights.find { it.id == id }
 
@@ -262,5 +321,12 @@ class CasambiNetwork(
         const val SEND_INTERVAL_MS = 100L
         const val HOLD_MS = 1_000L
         const val CONFIRMATION_TIMEOUT_MS = 3_000L
+
+        const val MAX_LEVEL = 255
+        val RAMP_INTERVAL = 250.milliseconds
+
+        /** How much brighter than requested a light may report to be before we assume somebody else changed it. */
+        const val RAMP_TOLERANCE = 13
+        const val FINAL_ATTEMPTS = 3
     }
 }

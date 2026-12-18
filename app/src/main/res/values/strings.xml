@@ -40,6 +40,11 @@
     <string name="add">Add</string>
     <string name="time_span">%1$s – %2$s</string>
     <string name="every_day">Every day</string>
+    <string name="ramp_up">Brighten gradually</string>
+    <string name="ramp_up_duration">From 0 to 100 %% in %1$s</string>
+    <string name="duration_seconds">%1$d s</string>
+    <string name="duration_minutes">%1$d min</string>
+    <string name="duration_minutes_seconds">%1$d min %2$d s</string>
     <string name="new_schedule">New schedule</string>
     <string name="edit_schedule">Edit schedule</string>
     <string name="turn_on_at">Turn on at</string>

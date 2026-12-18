@@ -7,13 +7,21 @@ package de.hecht.wasambi.schedule
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.DayOfWeek
-import java.time.Duration
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.UUID
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
-/** Turns a light on at [on] and off at [off] on each of the [days]. */
+/**
+ * Turns a light on at [on] and off at [off] on each of the [days].
+ *
+ * @param rampUp how long the brightness takes to rise from 0 to 100 %, or null to turn the light on
+ *     at once with its last brightness
+ */
 data class Schedule(
     val network: String,
     val unitId: Int,
@@ -21,6 +29,7 @@ data class Schedule(
     val on: LocalTime,
     val off: LocalTime,
     val enabled: Boolean = true,
+    val rampUp: Duration? = null,
     val id: String = UUID.randomUUID().toString(),
 ) {
     /** Whether the light is on past midnight. [days] are the days on which it's turned on then. */
@@ -54,8 +63,11 @@ data class Schedule(
         .put("on", on.toString())
         .put("off", off.toString())
         .put("enabled", enabled)
+        .apply { if (rampUp != null) put("rampUp", rampUp.inWholeSeconds) }
 
     companion object {
+        val RAMP_UP_RANGE = 10.seconds..5.minutes
+
         fun fromJson(json: JSONObject): Schedule {
             val days = json.getJSONArray("days")
             return Schedule(
@@ -66,6 +78,7 @@ data class Schedule(
                 on = LocalTime.parse(json.getString("on")),
                 off = LocalTime.parse(json.getString("off")),
                 enabled = json.getBoolean("enabled"),
+                rampUp = if (json.has("rampUp")) json.getLong("rampUp").seconds.coerceIn(RAMP_UP_RANGE) else null,
             )
         }
     }
@@ -76,7 +89,7 @@ data class ScheduleEvent(val time: Instant, val schedule: Schedule, val on: Bool
 /** The next time at which any of the schedules does something. */
 fun List<Schedule>.nextEventTime(after: Instant, zone: ZoneId): Instant? =
     // A schedule repeats weekly and may end on the day after.
-    flatMap { it.events(after, after + Duration.ofDays(9), zone) }.minOfOrNull { it.time }
+    flatMap { it.events(after, after.plus(9, ChronoUnit.DAYS), zone) }.minOfOrNull { it.time }
 
 /** The events of a time span, but only the last one for each light. */
 fun List<Schedule>.latestEvents(after: Instant, until: Instant, zone: ZoneId): List<ScheduleEvent> =
