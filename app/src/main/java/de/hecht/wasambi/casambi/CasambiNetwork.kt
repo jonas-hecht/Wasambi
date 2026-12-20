@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.mapNotNull
 import java.io.IOException
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -74,8 +75,13 @@ class CasambiNetwork(
 
     private class Hold(val job: Job, var report: UnitReport?)
 
-    /** Units whose brightness is rising right now, see [rampUp]. */
-    private val ramps = mutableMapOf<Int, Job>()
+    /** Units that change gradually right now, see [rampUp] and [fadeTo]. */
+    private val transitions = mutableMapOf<Int, Job>()
+
+    val isTransitioning: Boolean
+        get() = transitions.isNotEmpty()
+
+    fun isTransitioning(unitId: Int) = unitId in transitions
 
     /** Keeps a connection to the network until cancelled. */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -169,7 +175,7 @@ class CasambiNetwork(
     }
 
     fun setPower(light: Light, on: Boolean) {
-        ramps.remove(light.id)?.cancel()
+        transitions.remove(light.id)?.cancel()
         val fixture = light.unit.fixture
         val switch = fixture[ControlType.ONOFF]
         if (fixture[ControlType.DIMMER] == null && switch != null) {
@@ -182,7 +188,7 @@ class CasambiNetwork(
 
     /** Applies [state] immediately in the UI and sends it to the unit as soon as possible. */
     fun setState(light: Light, state: UnitState) {
-        ramps.remove(light.id)?.cancel()
+        transitions.remove(light.id)?.cancel()
         updateLight(light.id) { it.copy(state = state, on = true) }
         hold(light.id)
         enqueue(Operation.setState(light.id, state))
@@ -193,9 +199,15 @@ class CasambiNetwork(
      *
      * @param on null to toggle the light
      * @param rampUp see [Schedule.rampUp][de.hecht.wasambi.schedule.Schedule.rampUp]
+     * @param onState the state to turn the light on with instead of its last one
      * @return whether the light is on now
      */
-    suspend fun switchLight(unitId: Int, on: Boolean?, rampUp: Duration? = null): Boolean {
+    suspend fun switchLight(
+        unitId: Int,
+        on: Boolean?,
+        rampUp: Duration? = null,
+        onState: ((Light) -> UnitState)? = null,
+    ): Boolean {
         var target = on
         while (true) {
             val light = reachableLight(unitId)
@@ -203,23 +215,26 @@ class CasambiNetwork(
             val desired = target ?: !light.isOn
             target = desired
             if (light.isOn == desired) return desired
-            if (desired && rampUp != null && light.state.brightness != null) return rampUp(unitId, rampUp)
-            setPower(light, desired)
+            val newState = if (desired) onState?.invoke(light) else null
+            if (desired && rampUp != null && light.state.brightness != null) return rampUp(unitId, rampUp, newState)
+            if (newState != null) setState(light, newState) else setPower(light, desired)
             withTimeoutOrNull(CONFIRMATION_TIMEOUT_MS) { state.first { it.light(unitId)?.isOn == desired } }
         }
     }
 
     /**
-     * Raises the brightness evenly from 0 to 100 %. Stops if somebody else switches the light in the
-     * meantime, because they probably want something else.
+     * Raises the brightness evenly from 0 to 100 %, or to the brightness of [target]. Stops if
+     * somebody else switches the light in the meantime, because they probably want something else.
      *
+     * @param target the state to end with, or null to keep everything but the brightness
      * @return whether the light is on afterwards
      */
-    private suspend fun rampUp(unitId: Int, duration: Duration): Boolean {
+    private suspend fun rampUp(unitId: Int, duration: Duration, target: UnitState?): Boolean {
+        val targetLevel = target?.brightness?.let { (it * MAX_LEVEL).roundToInt() } ?: MAX_LEVEL
         val ramp = scope.launch {
             val start = TimeSource.Monotonic.markNow()
             // There is no point in sending the same level twice.
-            val interval = maxOf(RAMP_INTERVAL, duration / MAX_LEVEL)
+            val interval = maxOf(RAMP_INTERVAL, duration / targetLevel.coerceAtLeast(1))
             var sentLevel = 0
             var wasOn = false
             var finalAttempts = 0
@@ -235,21 +250,42 @@ class CasambiNetwork(
                 val progress = (start.elapsedNow() / duration).coerceAtMost(1.0)
                 if (progress == 1.0) {
                     // The last level may have been lost on the way.
-                    if (light.isOn && reportedLevel == MAX_LEVEL.toFloat() || finalAttempts++ == FINAL_ATTEMPTS) break
+                    val reached = light.isOn && abs(reportedLevel - targetLevel) <= 1
+                    if (reached || finalAttempts++ == FINAL_ATTEMPTS) break
                 }
-                sentLevel = (progress * MAX_LEVEL).roundToInt().coerceAtLeast(1)
-                enqueue(Operation.setLevel(unitId, sentLevel))
+                sentLevel = (progress * targetLevel).roundToInt().coerceAtLeast(1)
+                enqueue(
+                    if (target == null) {
+                        Operation.setLevel(unitId, sentLevel)
+                    } else {
+                        Operation.setState(unitId, target.withBrightness(sentLevel.toFloat() / MAX_LEVEL))
+                    },
+                )
                 delay(if (progress == 1.0) CONFIRMATION_TIMEOUT_MS.milliseconds else interval)
             }
         }
-        ramps.put(unitId, ramp)?.cancel()
+        transitions.put(unitId, ramp)?.cancel()
         try {
             ramp.join()
         } finally {
             ramp.cancel()
-            ramps.remove(unitId, ramp)
+            transitions.remove(unitId, ramp)
         }
         return state.value.light(unitId)?.isOn == true
+    }
+
+    /** Changes the light to [target] smoothly. Stops when the user changes it. */
+    fun fadeTo(light: Light, target: UnitState, duration: Duration) {
+        val from = light.state
+        val steps = (duration / RAMP_INTERVAL).toInt().coerceAtLeast(1)
+        val fade = scope.launch {
+            for (step in 1..steps) {
+                enqueue(Operation.setState(light.id, from.interpolate(target, step.toFloat() / steps)))
+                if (step < steps) delay(RAMP_INTERVAL)
+            }
+        }
+        transitions.put(light.id, fade)?.cancel()
+        fade.invokeOnCompletion { transitions.remove(light.id, fade) }
     }
 
     /** Waits until the light can be switched. */

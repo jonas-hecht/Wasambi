@@ -101,6 +101,22 @@ class UnitState(val fixture: Fixture, bytes: ByteArray) {
 
     fun withBrightness(value: Float) = withFraction(ControlType.DIMMER, value)
 
+    /** [to] with brightness and temperature between this and [to]; [fraction] 0 is this. */
+    fun interpolate(to: UnitState, fraction: Float): UnitState {
+        var result = to
+        val fromBrightness = brightness
+        val toBrightness = to.brightness
+        if (fromBrightness != null && toBrightness != null) {
+            result = result.withBrightness(fromBrightness + (toBrightness - fromBrightness) * fraction)
+        }
+        val fromKelvin = temperature
+        val toKelvin = to.temperature
+        if (fromKelvin != null && toKelvin != null && showsTemperature) {
+            result = result.withTemperature((fromKelvin + (toKelvin - fromKelvin) * fraction).roundToInt())
+        }
+        return result
+    }
+
     fun withWhite(value: Float) = withFraction(ControlType.WHITE, value)
 
     fun withTemperature(kelvin: Int): UnitState {

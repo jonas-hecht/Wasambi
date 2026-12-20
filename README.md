@@ -9,6 +9,7 @@ Wasambi stands for "Working Casambi", because the original app works like shit
 - Switches lights on and off and changes brightness, color, color temperature and white level
 - Turns lights on and off on a weekly schedule, optionally brightening them gradually, e.g. to wake up
 - Offers a home screen widget with a button for each light
+- Lets lights follow the daylight (human centric lighting)
 
 The network password is only needed once per network. It is exchanged for the network configuration
 in the Casambi cloud and not stored. After that, Wasambi talks to the lights via Bluetooth only and
@@ -22,6 +23,15 @@ gradually, the phone sends each step, so it has to stay near the light until it'
 The widget shows the last known state of each light. It doesn't notice when a light is switched by
 something else while the app is closed, but pressing the button always toggles the actual state.
 
+With "Follow the daylight", a light's color temperature and brightness follow the sun while the light
+is on: warm (2200 K) and dimmed (40 %) while it's dark, rising from dawn on to cool (5500 K) and full
+brightness at the latest at noon, and back towards dusk. Because the values depend on the sun and not
+on the clock, they follow the seasons: on a winter morning the light stays warm and dim until it
+gets light outside. The sun is calculated for the main city of the phone's time zone, or for the
+phone's location if you choose so. Changing a light yourself pauses it until the light is turned
+off. While the app is closed, it adjusts the lights every 15 minutes, so a light that was turned on
+with a wall switch may need that long to catch up.
+
 Only "Evolution" networks are supported, not "Classic" ones.
 
 ## Development
@@ -31,11 +41,14 @@ Only "Evolution" networks are supported, not "Classic" ones.
 - `casambi`: protocol, cloud access and Bluetooth connection
 - `schedule`: storage and execution of schedules
 - `widget`: the home screen widget
+- `hcl`: sun position and daylight curve
 - `ui`: the Compose user interface
 
 ## License
 
 Wasambi is licensed under the [Mozilla Public License 2.0](LICENSE).
+
+`app/src/main/assets/zone.tab` is from the public domain [tz database](https://www.iana.org/time-zones).
 
 The protocol implementation is based on [casambi-bt](https://github.com/lkempf/casambi-bt) by lkempf,
 which is licensed under the [Apache License 2.0](LICENSES/Apache-2.0.txt). It was rewritten in Kotlin

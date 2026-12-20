@@ -53,6 +53,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import de.hecht.wasambi.LightId
 import de.hecht.wasambi.NetworkManager
 import de.hecht.wasambi.R
 import de.hecht.wasambi.casambi.CasambiNetwork
@@ -60,6 +61,7 @@ import de.hecht.wasambi.casambi.Light
 import de.hecht.wasambi.casambi.LoginError
 import de.hecht.wasambi.casambi.NetworkState
 import de.hecht.wasambi.casambi.NetworkStatus
+import de.hecht.wasambi.hcl.HclController
 import de.hecht.wasambi.schedule.Schedule
 import de.hecht.wasambi.schedule.ScheduleStore
 import java.time.DayOfWeek
@@ -67,7 +69,7 @@ import java.time.LocalTime
 import kotlin.math.roundToInt
 
 @Composable
-fun LightsApp(networkManager: NetworkManager, scheduleStore: ScheduleStore) {
+fun LightsApp(networkManager: NetworkManager, scheduleStore: ScheduleStore, hcl: HclController) {
     val schedules by scheduleStore.schedules.collectAsStateWithLifecycle()
     val networks by networkManager.networks.collectAsStateWithLifecycle()
     var selectedAddress by rememberSaveable { mutableStateOf<String?>(null) }
@@ -83,12 +85,23 @@ fun LightsApp(networkManager: NetworkManager, scheduleStore: ScheduleStore) {
     if (selected != null && light != null) {
         val close = { selectedUnit = null }
         BackHandler(onBack = close)
+        val network = selected.first
+        val id = LightId(network.address, light.id)
         LightScreen(
             light = light,
             onBack = close,
-            onPower = { selected.first.setPower(light, it) },
-            onChange = { selected.first.setState(light, it) },
+            onPower = { on ->
+                val onState = if (on) hcl.stateWhenTurnedOn(id) else null
+                if (onState != null) network.setState(light, onState(light)) else network.setPower(light, on)
+            },
+            onChange = {
+                hcl.pause(id)
+                network.setState(light, it)
+            },
         ) {
+            if (light.state.brightness != null || light.unit.fixture.temperatureRange != null) {
+                DaylightSection(hcl, id, light)
+            }
             ScheduleSection(
                 schedules = schedules.filter { it.network == selectedAddress && it.unitId == light.id },
                 canDim = light.state.brightness != null,

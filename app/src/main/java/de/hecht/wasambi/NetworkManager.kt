@@ -14,6 +14,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.util.Log
 import androidx.annotation.RequiresPermission
+import de.hecht.wasambi.casambi.UnitState
+import de.hecht.wasambi.casambi.Light
 import de.hecht.wasambi.casambi.CasambiNetwork
 import de.hecht.wasambi.casambi.CasambiScanner
 import de.hecht.wasambi.casambi.NetworkStore
@@ -99,16 +101,28 @@ class NetworkManager(private val context: Context) {
      * @return whether the light is on now, or null if it couldn't be switched
      */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    suspend fun switchLight(command: SwitchCommand): Boolean? {
+    suspend fun switchLight(command: SwitchCommand, onState: ((Light) -> UnitState)? = null): Boolean? {
         val (address, unitId) = command.light
-        if (adapter?.isEnabled != true || store.load(address) == null) return null
         // Nobody wants to wait for long after pressing a button.
         val timeout = if (command.on == null) TOGGLE_TIMEOUT_MS else SCHEDULE_TIMEOUT_MS
-        val rampUp = command.rampUp ?: Duration.ZERO
+        return withNetwork(address, timeout.milliseconds + (command.rampUp ?: Duration.ZERO)) { network ->
+            network.switchLight(unitId, command.on, command.rampUp, onState)
+        }
+    }
+
+    /**
+     * Connects to a known network, whether the user interface is visible or not, and stays
+     * connected while [block] runs.
+     *
+     * @return null if [block] didn't finish within [timeout] or Bluetooth is off
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    suspend fun <T : Any> withNetwork(address: String, timeout: Duration, block: suspend (CasambiNetwork) -> T): T? {
+        if (adapter?.isEnabled != true || store.load(address) == null) return null
         runningCommands++
         try {
             val network = connect(adapter.getRemoteDevice(address))
-            return withTimeoutOrNull(timeout.milliseconds + rampUp) { network.switchLight(unitId, command.on, command.rampUp) }
+            return withTimeoutOrNull(timeout) { block(network) }
         } finally {
             runningCommands--
             closeUnusedConnections()

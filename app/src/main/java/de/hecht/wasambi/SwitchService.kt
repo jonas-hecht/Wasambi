@@ -11,6 +11,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -49,9 +50,12 @@ class SwitchService : Service() {
         startForeground(NOTIFICATION_RUNNING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
 
         val commands = intent?.let(::readCommands).orEmpty()
+        val refreshDaylight = intent?.getBooleanExtra(EXTRA_REFRESH_DAYLIGHT, false) == true
         running++
         scope.launch {
-            commands.map { command -> launch { run(command) } }.forEach { it.join() }
+            val jobs = commands.map { command -> launch { run(command) } }
+            if (refreshDaylight) launch { wasambi.hcl.refresh() }.join()
+            jobs.forEach { it.join() }
             running--
             if (running == 0) {
                 releaseWakeLock()
@@ -63,7 +67,8 @@ class SwitchService : Service() {
 
     @SuppressLint("MissingPermission") // start() checks it.
     private suspend fun run(command: SwitchCommand) {
-        val isOn = wasambi.networks.switchLight(command)
+        val onState = if (command.on != false) wasambi.hcl.stateWhenTurnedOn(command.light) else null
+        val isOn = wasambi.networks.switchLight(command, onState)
         Log.i(TAG, "$command: on=$isOn")
         wasambi.widgets.onSwitched(command.light, isOn)
         // The user looks at the widget after toggling a light there, but not when a schedule runs.
@@ -125,6 +130,7 @@ class SwitchService : Service() {
         private const val NOTIFICATION_FAILED = 2
 
         private const val EXTRA_RAMPS = "ramps"
+        private const val EXTRA_REFRESH_DAYLIGHT = "refresh_daylight"
 
         /** Enough to connect and to ramp up a light. */
         private val WAKE_LOCK_TIMEOUT = 2.minutes
@@ -152,8 +158,15 @@ class SwitchService : Service() {
                 .apply { setReferenceCounted(false) }
                 .also { wakeLock = it }
 
-        /** @return false if the app isn't allowed to use Bluetooth */
-        fun start(context: Context, commands: List<SwitchCommand>): Boolean {
+        /**
+         * @param refreshDaylight whether to adjust the lights that follow the daylight
+         * @return false if the app isn't allowed to use Bluetooth or to start the service now
+         */
+        fun start(
+            context: Context,
+            commands: List<SwitchCommand> = emptyList(),
+            refreshDaylight: Boolean = false,
+        ): Boolean {
             if (context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
                 PackageManager.PERMISSION_GRANTED
             ) {
@@ -165,21 +178,29 @@ class SwitchService : Service() {
                 context.applicationContext,
                 WAKE_LOCK_TIMEOUT + (commands.mapNotNull { it.rampUp }.maxOrNull() ?: Duration.ZERO),
             )
-            context.startForegroundService(
-                Intent(context, SwitchService::class.java)
-                    .putExtra(EXTRA_LIGHTS, commands.map { it.light.toString() }.toTypedArray())
-                    .putExtra(
-                        EXTRA_ACTIONS,
-                        commands.map {
-                            when (it.on) {
-                                true -> ACTION_ON
-                                false -> ACTION_OFF
-                                null -> ACTION_TOGGLE
-                            }
-                        }.toIntArray(),
-                    )
-                    .putExtra(EXTRA_RAMPS, commands.map { it.rampUp?.inWholeMilliseconds ?: 0 }.toLongArray()),
-            )
+            try {
+                context.startForegroundService(
+                    Intent(context, SwitchService::class.java)
+                        .putExtra(EXTRA_LIGHTS, commands.map { it.light.toString() }.toTypedArray())
+                        .putExtra(
+                            EXTRA_ACTIONS,
+                            commands.map {
+                                when (it.on) {
+                                    true -> ACTION_ON
+                                    false -> ACTION_OFF
+                                    null -> ACTION_TOGGLE
+                                }
+                            }.toIntArray(),
+                        )
+                        .putExtra(EXTRA_RAMPS, commands.map { it.rampUp?.inWholeMilliseconds ?: 0 }.toLongArray())
+                        .putExtra(EXTRA_REFRESH_DAYLIGHT, refreshDaylight),
+                )
+            } catch (e: ForegroundServiceStartNotAllowedException) {
+                // Happens when the app is in the background and Android doesn't make an exception.
+                Log.w(TAG, "Not allowed to switch lights now", e)
+                releaseWakeLock()
+                return false
+            }
             return true
         }
 

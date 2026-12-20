@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
                 onAction = { bluetoothRequest.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) },
             )
 
-            else -> LightsApp(wasambi.networks, wasambi.schedules)
+            else -> LightsApp(wasambi.networks, wasambi.schedules, wasambi.hcl)
         }
     }
 
