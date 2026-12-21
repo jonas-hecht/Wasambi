@@ -43,6 +43,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
@@ -96,19 +97,15 @@ fun DaylightSection(hcl: HclController, id: LightId, light: Light) {
         val place = remember(savedLocation, now.epochSecond / 3600) { hcl.places.current() }
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
-        val (dawn, dusk) = remember(place, today) {
-            Sun.crossings(today, zone, place.location, Daylight.DAWN_ELEVATION)
+        val dawn = remember(place, today) {
+            Sun.crossings(today, zone, place.location, Daylight.DAWN_ELEVATION).first
         }
+        val evening = arrayOf(formatTime(Daylight.EVENING_START), formatTime(Daylight.NIGHT))
         Text(
-            text = if (dawn != null && dusk != null) {
-                val times = arrayOf(formatTime(dawn, zone), formatTime(dusk, zone))
-                if (place.city != null) {
-                    stringResource(R.string.daylight_times_city, *times, place.city)
-                } else {
-                    stringResource(R.string.daylight_times_here, *times)
-                }
-            } else {
-                stringResource(R.string.daylight_no_dawn)
+            text = when {
+                dawn == null -> stringResource(R.string.daylight_no_dawn, *evening)
+                place.city != null -> stringResource(R.string.daylight_times_city, formatTime(dawn, zone), place.city, *evening)
+                else -> stringResource(R.string.daylight_times_here, formatTime(dawn, zone), *evening)
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -161,7 +158,10 @@ private fun LocationButton(hcl: HclController, usesTimeZone: Boolean) {
 }
 
 @Composable
-private fun formatTime(time: Instant, zone: ZoneId): String {
+private fun formatTime(time: Instant, zone: ZoneId): String = formatTime(time.atZone(zone).toLocalTime())
+
+@Composable
+private fun formatTime(time: LocalTime): String {
     val pattern = if (DateFormat.is24HourFormat(LocalContext.current)) "HH:mm" else "h:mm a"
-    return time.atZone(zone).format(DateTimeFormatter.ofPattern(pattern, LocalConfiguration.current.locales[0]))
+    return time.format(DateTimeFormatter.ofPattern(pattern, LocalConfiguration.current.locales[0]))
 }

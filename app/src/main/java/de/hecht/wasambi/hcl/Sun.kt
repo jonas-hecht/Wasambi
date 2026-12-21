@@ -28,11 +28,7 @@ object Sun {
         val utc = time.atOffset(ZoneOffset.UTC)
         val hours = utc.hour + utc.minute / 60.0 + utc.second / 3600.0
         val gamma = fractionalYear(utc.toLocalDate(), hours)
-        val equationOfTime = 229.18 * (
-            0.000075 + 0.001868 * cos(gamma) - 0.032077 * sin(gamma) -
-                0.014615 * cos(2 * gamma) - 0.040849 * sin(2 * gamma)
-            )
-        val trueSolarMinutes = hours * 60 + equationOfTime + 4 * location.longitude
+        val trueSolarMinutes = hours * 60 + equationOfTime(gamma) + 4 * location.longitude
         val hourAngle = Math.toRadians(trueSolarMinutes / 4 - 180)
         val latitude = Math.toRadians(location.latitude)
         val declination = declination(gamma)
@@ -44,6 +40,13 @@ object Sun {
     fun noonElevation(time: Instant, location: GeoLocation): Double {
         val gamma = fractionalYear(time.atOffset(ZoneOffset.UTC).toLocalDate(), 12.0)
         return 90 - abs(location.latitude - Math.toDegrees(declination(gamma)))
+    }
+
+    /** When the sun is highest on [date], which is a day in the UTC calendar. */
+    fun solarNoon(date: LocalDate, location: GeoLocation): Instant {
+        val gamma = fractionalYear(date, 12.0)
+        val minutes = 720 - 4 * location.longitude - equationOfTime(gamma)
+        return date.atStartOfDay(ZoneOffset.UTC).toInstant().plusSeconds((minutes * 60).toLong())
     }
 
     /**
@@ -61,6 +64,12 @@ object Sun {
 
     private fun fractionalYear(date: LocalDate, hours: Double): Double =
         2 * PI / date.lengthOfYear() * (date.dayOfYear - 1 + (hours - 12) / 24)
+
+    /** How many minutes a sundial is ahead of the mean solar time. */
+    private fun equationOfTime(gamma: Double): Double = 229.18 * (
+        0.000075 + 0.001868 * cos(gamma) - 0.032077 * sin(gamma) -
+            0.014615 * cos(2 * gamma) - 0.040849 * sin(2 * gamma)
+        )
 
     private fun declination(gamma: Double): Double =
         0.006918 - 0.399912 * cos(gamma) + 0.070257 * sin(gamma) - 0.006758 * cos(2 * gamma) +

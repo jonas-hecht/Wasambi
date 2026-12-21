@@ -23,14 +23,17 @@ gradually, the phone sends each step, so it has to stay near the light until it'
 The widget shows the last known state of each light. It doesn't notice when a light is switched by
 something else while the app is closed, but pressing the button always toggles the actual state.
 
-With "Follow the daylight", a light's color temperature and brightness follow the sun while the light
-is on: warm (2200 K) and dimmed (40 %) while it's dark, rising from dawn on to cool (5500 K) and full
-brightness at the latest at noon, and back towards dusk. Because the values depend on the sun and not
-on the clock, they follow the seasons: on a winter morning the light stays warm and dim until it
-gets light outside. The sun is calculated for the main city of the phone's time zone, or for the
-phone's location if you choose so. Changing a light yourself pauses it until the light is turned
-off. While the app is closed, it adjusts the lights every 15 minutes, so a light that was turned on
-with a wall switch may need that long to catch up.
+With "Follow the daylight", a light's color temperature and brightness change over the day while the
+light is on. In the morning they follow the sun: warm (2200 K) and dimmed (40 %) while it's dark,
+rising from dawn on to cool (5500 K) and full brightness at the latest at noon. Because these values
+depend on the sun and not on the clock, they follow the seasons: on a winter morning the light stays
+warm and dim until it gets light outside. In the afternoon and evening they follow the clock
+instead, so that an early sunset in winter doesn't make you sleepy: full light until 18:00, warm
+(2700 K, 70 %) at 20:00 and the night values at 22:00, which suits a bedtime around 22:00 to 23:00.
+The sun is calculated for the main city of the phone's time zone, or for the phone's location if you
+choose so. Changing a light yourself pauses it until the light is turned off. While the app is
+closed, it adjusts the lights every 15 minutes, so a light that was turned on with a wall switch may
+need that long to catch up.
 
 Only "Evolution" networks are supported, not "Classic" ones.
 

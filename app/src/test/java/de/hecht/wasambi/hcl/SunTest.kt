@@ -48,6 +48,12 @@ class SunTest {
     }
 
     @Test
+    fun `finds solar noon`() {
+        assertClose("2026-12-21T12:04", Sun.solarNoon(LocalDate.of(2026, 12, 21), berlin), minutes = 1)
+        assertClose("2026-06-21T13:08", Sun.solarNoon(LocalDate.of(2026, 6, 21), berlin), minutes = 1)
+    }
+
+    @Test
     fun `knows how high the sun gets`() {
         assertEquals(14.0, Sun.noonElevation(at("2026-12-21T12:00"), berlin), 0.2)
         assertEquals(60.9, Sun.noonElevation(at("2026-06-21T12:00"), berlin), 0.2)
