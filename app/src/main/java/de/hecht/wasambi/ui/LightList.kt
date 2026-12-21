@@ -74,6 +74,7 @@ fun LightsApp(networkManager: NetworkManager, scheduleStore: ScheduleStore, hcl:
     val networks by networkManager.networks.collectAsStateWithLifecycle()
     var selectedAddress by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedUnit by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
 
     val states = networks.map { network ->
         val state by network.state.collectAsStateWithLifecycle()
@@ -82,7 +83,16 @@ fun LightsApp(networkManager: NetworkManager, scheduleStore: ScheduleStore, hcl:
     val selected = states.find { (network, _) -> network.address == selectedAddress }
     val light = selected?.second?.lights?.find { it.id == selectedUnit }
 
-    if (selected != null && light != null) {
+    // Turning on a light that follows the daylight with the right values avoids a visible change.
+    val setPower = { network: CasambiNetwork, light: Light, on: Boolean ->
+        val onState = if (on) hcl.stateWhenTurnedOn(LightId(network.address, light.id)) else null
+        if (onState != null) network.setState(light, onState(light)) else network.setPower(light, on)
+    }
+
+    if (showSettings) {
+        BackHandler { showSettings = false }
+        SettingsScreen(hcl, onBack = { showSettings = false })
+    } else if (selected != null && light != null) {
         val close = { selectedUnit = null }
         BackHandler(onBack = close)
         val network = selected.first
@@ -90,10 +100,7 @@ fun LightsApp(networkManager: NetworkManager, scheduleStore: ScheduleStore, hcl:
         LightScreen(
             light = light,
             onBack = close,
-            onPower = { on ->
-                val onState = if (on) hcl.stateWhenTurnedOn(id) else null
-                if (onState != null) network.setState(light, onState(light)) else network.setPower(light, on)
-            },
+            onPower = { setPower(network, light, it) },
             onChange = {
                 hcl.pause(id)
                 network.setState(light, it)
@@ -121,6 +128,8 @@ fun LightsApp(networkManager: NetworkManager, scheduleStore: ScheduleStore, hcl:
     } else {
         LightList(
             networks = states,
+            onSettings = { showSettings = true },
+            onPower = setPower,
             onForget = networkManager::forget,
             onSelect = { network, unit ->
                 selectedAddress = network.address
@@ -134,11 +143,22 @@ fun LightsApp(networkManager: NetworkManager, scheduleStore: ScheduleStore, hcl:
 @Composable
 private fun LightList(
     networks: List<Pair<CasambiNetwork, NetworkState>>,
+    onSettings: () -> Unit,
+    onPower: (CasambiNetwork, Light, Boolean) -> Unit,
     onForget: (CasambiNetwork) -> Unit,
     onSelect: (CasambiNetwork, Light) -> Unit,
 ) {
     Scaffold(
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.app_name)) }) },
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.app_name)) },
+                actions = {
+                    IconButton(onClick = onSettings) {
+                        Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.settings))
+                    }
+                },
+            )
+        },
     ) { padding ->
         if (networks.isEmpty()) {
             Column(
@@ -162,7 +182,7 @@ private fun LightList(
                     LightItem(
                         light = light,
                         onClick = { onSelect(network, light) },
-                        onPower = { network.setPower(light, it) },
+                        onPower = { onPower(network, light, it) },
                     )
                 }
             }

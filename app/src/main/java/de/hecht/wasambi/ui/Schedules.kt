@@ -320,12 +320,6 @@ private fun TimeDialog(initial: LocalTime, onDismiss: () -> Unit, onConfirm: (Lo
 }
 
 @Composable
-private fun formatTime(time: LocalTime): String {
-    val pattern = if (DateFormat.is24HourFormat(LocalContext.current)) "HH:mm" else "h:mm a"
-    return time.format(DateTimeFormatter.ofPattern(pattern, currentLocale()))
-}
-
-@Composable
 private fun currentLocale(): Locale = LocalConfiguration.current.locales[0]
 
 /** The days in the order in which they are common at the user's place. */

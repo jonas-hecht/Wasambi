@@ -22,6 +22,8 @@ import kotlin.math.roundToInt
 /** Where the daylight is calculated for. [city] is null for the user's own location. */
 data class Place(val location: GeoLocation, val city: String?)
 
+enum class LocateResult { FOUND, LOCATION_OFF, UNAVAILABLE }
+
 /**
  * Knows where the user is, roughly. By default, that's the main city of the phone's time zone,
  * which needs no permission. The user can choose to use the phone's location instead.
@@ -33,40 +35,61 @@ class LocationStore(private val context: Context) {
     /** The location that the user chose, or null to use the time zone. */
     val saved: StateFlow<GeoLocation?> = _saved.asStateFlow()
 
+    private val _prefersTimeZone = MutableStateFlow(preferences.getBoolean(KEY_PREFERS_TIME_ZONE, false))
+
+    /** Whether the user chose not to use the location, even though the app may have the permission. */
+    val prefersTimeZone: StateFlow<Boolean> = _prefersTimeZone.asStateFlow()
+
+    private val manager = context.getSystemService(LocationManager::class.java)
+
     private val zones by lazy { loadZones() }
 
     fun current(): Place = _saved.value?.let { Place(it, city = null) } ?: timeZonePlace()
 
     /**
      * Asks the phone where it is and stores that, rounded to about 10 km, which is more than
-     * precise enough for the daylight.
-     *
-     * @return false if the location is unknown, e.g. because it's turned off
+     * precise enough for the daylight. The location is only needed once, so it can be turned off
+     * again afterwards.
      */
     @RequiresPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
-    suspend fun locate(): Boolean {
-        val manager = context.getSystemService(LocationManager::class.java)
+    suspend fun locate(): LocateResult {
+        if (!isLocationEnabled()) return LocateResult.LOCATION_OFF
         val provider = listOf(LocationManager.FUSED_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
-            .firstOrNull { manager.isProviderEnabled(it) } ?: return false
+            .firstOrNull { manager.isProviderEnabled(it) } ?: return LocateResult.UNAVAILABLE
         val location = withTimeoutOrNull(LOCATE_TIMEOUT_MS) {
             suspendCancellableCoroutine { continuation ->
                 val signal = CancellationSignal()
                 continuation.invokeOnCancellation { signal.cancel() }
                 manager.getCurrentLocation(provider, signal, context.mainExecutor) { continuation.resume(it) }
             }
-        } ?: manager.getLastKnownLocation(provider) ?: return false
+        } ?: manager.getLastKnownLocation(provider) ?: return LocateResult.UNAVAILABLE
         val rounded = GeoLocation(location.latitude.roundTo(1), location.longitude.roundTo(1))
         preferences.edit {
             putFloat(KEY_LATITUDE, rounded.latitude.toFloat())
             putFloat(KEY_LONGITUDE, rounded.longitude.toFloat())
+            putBoolean(KEY_PREFERS_TIME_ZONE, false)
         }
         _saved.value = rounded
-        return true
+        _prefersTimeZone.value = false
+        return LocateResult.FOUND
+    }
+
+    fun isLocationEnabled(): Boolean = manager.isLocationEnabled
+
+    /** Uses the location as soon as [locate] finds it, and the time zone until then. */
+    fun useLocation() {
+        preferences.edit { putBoolean(KEY_PREFERS_TIME_ZONE, false) }
+        _prefersTimeZone.value = false
     }
 
     fun useTimeZone() {
-        preferences.edit { clear() }
+        preferences.edit {
+            remove(KEY_LATITUDE)
+            remove(KEY_LONGITUDE)
+            putBoolean(KEY_PREFERS_TIME_ZONE, true)
+        }
         _saved.value = null
+        _prefersTimeZone.value = true
     }
 
     private fun loadSaved(): GeoLocation? {
@@ -101,6 +124,7 @@ class LocationStore(private val context: Context) {
     companion object {
         private const val KEY_LATITUDE = "latitude"
         private const val KEY_LONGITUDE = "longitude"
+        private const val KEY_PREFERS_TIME_ZONE = "prefers_time_zone"
         private const val LOCATE_TIMEOUT_MS = 30_000L
         private const val DEFAULT_LATITUDE = 45.0
 

@@ -6,7 +6,9 @@ package de.hecht.wasambi.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.Settings
 import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
@@ -32,12 +34,15 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.hecht.wasambi.LightId
 import de.hecht.wasambi.R
 import de.hecht.wasambi.casambi.Light
 import de.hecht.wasambi.hcl.Daylight
 import de.hecht.wasambi.hcl.HclController
+import de.hecht.wasambi.hcl.LocateResult
+import de.hecht.wasambi.hcl.Place
 import de.hecht.wasambi.hcl.Sun
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -102,66 +107,122 @@ fun DaylightSection(hcl: HclController, id: LightId, light: Light) {
         }
         val evening = arrayOf(formatTime(Daylight.EVENING_START), formatTime(Daylight.NIGHT))
         Text(
-            text = when {
-                dawn == null -> stringResource(R.string.daylight_no_dawn, *evening)
-                place.city != null -> stringResource(R.string.daylight_times_city, formatTime(dawn, zone), place.city, *evening)
-                else -> stringResource(R.string.daylight_times_here, formatTime(dawn, zone), *evening)
+            text = if (dawn != null) {
+                stringResource(R.string.daylight_times, formatTime(dawn, zone), *evening)
+            } else {
+                stringResource(R.string.daylight_no_dawn, *evening)
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        LocationButton(hcl, usesTimeZone = savedLocation == null)
     }
 }
 
+/** Where the sun is calculated for. Applies to all lights. */
 @Composable
-private fun LocationButton(hcl: HclController, usesTimeZone: Boolean) {
+fun LocationSetting(hcl: HclController, place: Place) {
+    val places = hcl.places
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefersTimeZone by places.prefersTimeZone.collectAsStateWithLifecycle()
     var locating by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<LocateResult?>(null) }
+    val permission = Manifest.permission.ACCESS_COARSE_LOCATION
+    var hasPermission by remember { mutableStateOf(context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) }
 
+    /** @param quietly whether to keep failures to ourselves, because the user didn't ask */
     @SuppressLint("MissingPermission") // Only called with the permission.
-    fun locate() {
-        locating = true
+    fun locate(quietly: Boolean) {
+        if (!quietly) locating = true
         scope.launch {
-            failed = !hcl.places.locate()
+            val found = places.locate()
+            if (!quietly || found == LocateResult.FOUND) result = found
             locating = false
         }
     }
     val permissionRequest = rememberLauncherForActivityResult(RequestPermission()) { granted ->
-        if (granted) locate() else failed = true
+        hasPermission = granted
+        if (granted) {
+            places.useLocation()
+            locate(quietly = false)
+        }
     }
 
-    if (usesTimeZone) {
-        TextButton(
-            enabled = !locating,
-            onClick = {
-                val permission = Manifest.permission.ACCESS_COARSE_LOCATION
-                if (context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
-                    locate()
-                } else {
-                    permissionRequest.launch(permission)
-                }
-            },
-        ) { Text(stringResource(if (locating) R.string.locating else R.string.use_my_location)) }
-    } else {
-        TextButton(onClick = { hcl.places.useTimeZone() }) { Text(stringResource(R.string.use_time_zone)) }
+    // Keeps the location up to date, e.g. after moving, and picks it up when the user comes back
+    // from turning it on in the settings.
+    LifecycleResumeEffect(prefersTimeZone) {
+        hasPermission = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        if (hasPermission && !prefersTimeZone) {
+            if (places.isLocationEnabled()) locate(quietly = true) else result = LocateResult.LOCATION_OFF
+        }
+        onPauseOrDispose {}
     }
-    if (failed) {
-        Text(
+
+    val usesLocation = hasPermission && !prefersTimeZone
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(usesLocation) { on ->
+                result = null
+                when {
+                    !on -> places.useTimeZone()
+                    hasPermission -> {
+                        places.useLocation()
+                        locate(quietly = false)
+                    }
+                    else -> permissionRequest.launch(permission)
+                }
+            }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.use_my_location), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = when {
+                    locating -> stringResource(R.string.locating)
+                    place.city != null -> stringResource(R.string.location_time_zone, place.city)
+                    else -> stringResource(
+                        R.string.location_coordinates,
+                        formatCoordinate(place.location.latitude, 'N', 'S'),
+                        formatCoordinate(place.location.longitude, 'E', 'W'),
+                    )
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = usesLocation, onCheckedChange = null)
+    }
+    if (!usesLocation) return
+    when (result) {
+        LocateResult.LOCATION_OFF -> {
+            Text(
+                text = stringResource(R.string.location_off),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }) {
+                Text(stringResource(R.string.open_location_settings))
+            }
+        }
+        LocateResult.UNAVAILABLE -> Text(
             text = stringResource(R.string.location_failed),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
         )
+        else -> {}
     }
 }
 
-@Composable
-private fun formatTime(time: Instant, zone: ZoneId): String = formatTime(time.atZone(zone).toLocalTime())
+private fun formatCoordinate(value: Double, positive: Char, negative: Char) =
+    "%.1f° %s".format(kotlin.math.abs(value), if (value >= 0) positive else negative)
 
 @Composable
-private fun formatTime(time: LocalTime): String {
+fun formatTime(time: Instant, zone: ZoneId): String = formatTime(time.atZone(zone).toLocalTime())
+
+@Composable
+fun formatTime(time: LocalTime): String {
     val pattern = if (DateFormat.is24HourFormat(LocalContext.current)) "HH:mm" else "h:mm a"
     return time.format(DateTimeFormatter.ofPattern(pattern, LocalConfiguration.current.locales[0]))
 }
