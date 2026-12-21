@@ -33,19 +33,28 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 import kotlin.math.abs
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
  * Makes the lights for which the user enabled it follow the [Daylight] while they are on.
  *
- * Whenever we are connected, the lights are adjusted right away. Otherwise, the app connects
- * every 15 minutes. If somebody else changes a light, it's paused until the light is turned off,
- * so that nobody has to fight against it. Must only be used on the main thread.
+ * The [DaylightService] stays connected to their networks, so that a light is adjusted as soon as
+ * it's turned on, also with a switch. While the phone sleeps, the app wakes up every 15 minutes to
+ * follow the daylight and to connect again if the connection was lost.
+ *
+ * If somebody else changes a light, it's paused until the light is turned off, so that nobody has
+ * to fight against it. The network needs about 15 seconds to notice that a wall switch cut the
+ * power of a light. If the light is back before that, it takes some seconds until we hear of it.
+ * That only matters for paused lights, because all others come back with the right values.
+ *
+ * Must only be used on the main thread.
  */
 class HclController(private val context: Context, private val networks: NetworkManager) {
     private val scope = MainScope()
@@ -66,6 +75,18 @@ class HclController(private val context: Context, private val networks: NetworkM
 
     private class Sent(val target: LightTarget, val time: Long)
 
+    /** Lights that were off when we last looked, and therefore are turned on when they're on again. */
+    private val off = mutableSetOf<LightId>()
+
+    /** The last known [Light.starts]. */
+    private val starts = mutableMapOf<LightId, Int>()
+
+    /**
+     * Changes when the lights should be checked although nothing else changed. A timer doesn't do
+     * because it stops while the phone sleeps.
+     */
+    private val refreshes = MutableStateFlow(0)
+
     init {
         for ((key, value) in preferences.all) {
             if (!key.startsWith(PREFIX_SENT) || value !is String) continue
@@ -84,6 +105,7 @@ class HclController(private val context: Context, private val networks: NetworkM
         if (refreshIntent(PendingIntent.FLAG_NO_CREATE) == null || due < now || due > now + REFRESH_INTERVAL.inWholeMilliseconds) {
             scheduleRefresh()
         }
+        DaylightService.start(context)
         val ticker = flow {
             while (true) {
                 emit(Unit)
@@ -95,7 +117,7 @@ class HclController(private val context: Context, private val networks: NetworkM
             combine(networks.map { network -> network.state.map { network to it } }) { it.toList() }
         }
         scope.launch {
-            combine(states, ticker, _enabled, _paused, places.saved) { states, _, _, _, _ -> states }
+            combine(states, merge(ticker, refreshes), _enabled, _paused, places.saved) { states, _, _, _, _ -> states }
                 .collect { states -> states.forEach { (network, state) -> adjust(network, state) } }
         }
     }
@@ -107,6 +129,7 @@ class HclController(private val context: Context, private val networks: NetworkM
         _enabled.update { if (enabled) it + light else it - light }
         saveSet(KEY_ENABLED, _enabled.value)
         scheduleRefresh()
+        DaylightService.start(context)
     }
 
     /** Stops adjusting the light until it's turned off, because the user changed it. */
@@ -135,7 +158,7 @@ class HclController(private val context: Context, private val networks: NetworkM
         return { unit -> target(unit).also { remember(light, it) }.applyTo(unit.state) }
     }
 
-    /** Connects to the networks in the background to adjust their lights. */
+    /** Adjusts the lights in the background, and connects to their networks if necessary. */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     suspend fun refresh() {
         scheduleRefresh()
@@ -144,6 +167,7 @@ class HclController(private val context: Context, private val networks: NetworkM
                 launch {
                     networks.withNetwork(address, REFRESH_TIMEOUT) { network ->
                         network.state.first { it.status == NetworkStatus.CONNECTED }
+                        refreshes.update { it + 1 }
                         // adjust() runs on each state update. Give the lights time to report and to fade.
                         delay(REPORT_WAIT)
                         while (network.isTransitioning) delay(100)
@@ -180,12 +204,21 @@ class HclController(private val context: Context, private val networks: NetworkM
         for (light in state.lights) {
             val id = LightId(network.address, light.id)
             // During a ramp, the light may still report to be off, so don't look at it at all.
-            if (id !in _enabled.value || !light.online || network.isTransitioning(light.id)) continue
+            if (id !in _enabled.value || !light.reported) continue
+            val restarted = starts.put(id, light.starts).let { it != null && it != light.starts }
+            if (light.hasNoPower || restarted) {
+                // Like turning it off, this ends a pause.
+                forget(id)
+                if (off.add(id)) Log.i(TAG, "$id has no power or just got it back")
+            }
+            if (!light.online || network.isTransitioning(light.id)) continue
             if (!light.isOn) {
                 // This ends a pause, and the light gets the right values when it's turned on again.
                 forget(id)
+                off += id
                 continue
             }
+            val turnedOn = off.remove(id)
             if (id in _paused.value) continue
             val last = sent[id]
             val brightness = light.state.brightness
@@ -201,7 +234,8 @@ class HclController(private val context: Context, private val networks: NetworkM
             val target = target(light)
             if (last == null || last.target.differsFrom(target)) {
                 Log.i(TAG, "Adjusting $id to $target")
-                network.fadeTo(light, target.applyTo(light.state), FADE_DURATION)
+                // A light that was turned on with a switch has its values from when it was turned off.
+                network.fadeTo(light, target.applyTo(light.state), if (turnedOn) TURN_ON_FADE_DURATION else FADE_DURATION)
                 remember(id, target)
             }
         }
@@ -242,6 +276,7 @@ class HclController(private val context: Context, private val networks: NetworkM
         val REFRESH_TIMEOUT = 30.seconds
         const val REPORT_WAIT = 1_500L
         val FADE_DURATION = 5.seconds
+        val TURN_ON_FADE_DURATION = 500.milliseconds
 
         /** Reports lag behind what we sent, so they are only compared after a while. */
         const val SETTLE_MS = 10_000L

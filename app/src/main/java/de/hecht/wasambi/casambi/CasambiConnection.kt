@@ -33,11 +33,16 @@ import java.util.UUID
  */
 class StaleLinkException : IOException("The unit still uses a previous session")
 
-/** An encrypted connection to a network via one of its units. Can only be used once. */
+/**
+ * An encrypted connection to a network via one of its units. Can only be used once.
+ *
+ * @param onActivity called on a Bluetooth thread whenever something arrives, before it's handled
+ */
 class CasambiConnection(
     private val device: BluetoothDevice,
     private val key: NetworkKey?,
     private val sessions: SessionStore,
+    private val onActivity: () -> Unit = {},
 ) {
     /** Messages from the unit. Closed with an [IOException] when the connection is lost. */
     private val notifications = Channel<ByteArray>(Channel.UNLIMITED)
@@ -68,20 +73,24 @@ class CasambiConnection(
      * Connects and then reports unit states until the connection is lost or the coroutine is
      * cancelled.
      *
+     * @param whenInReach whether to wait for the unit as long as it takes, which uses little power,
+     *     instead of trying hard for a few seconds
      * @throws IOException when the connection failed or was lost
      */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    suspend fun run(onConnected: () -> Unit, onReport: (UnitReport) -> Unit) {
+    suspend fun run(onConnected: () -> Unit, onReport: (UnitReport) -> Unit, whenInReach: Boolean = false) {
         val connected = CompletableDeferred<ByteArray>()
         pendingOperation = connected
         val settings = BluetoothGattConnectionSettings.Builder()
             .setTransport(BluetoothDevice.TRANSPORT_LE)
+            .setAutoConnectEnabled(whenInReach)
             // We do this ourselves. Otherwise the result could get mixed up with other operations.
             .setAutomaticMtuEnabled(false)
             .build()
         val gatt = device.connectGatt(settings, Runnable::run, callback)
             ?: throw IOException("Bluetooth is not available")
         try {
+            if (whenInReach) connected.await()
             val session = withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
                 connected.await()
                 handshake(gatt)
@@ -233,6 +242,7 @@ class CasambiConnection(
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            onActivity()
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 complete(status)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -267,6 +277,7 @@ class CasambiConnection(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
+            onActivity()
             notifications.trySend(value)
         }
 

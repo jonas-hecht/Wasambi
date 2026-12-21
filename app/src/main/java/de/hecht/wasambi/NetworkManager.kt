@@ -5,6 +5,7 @@
 package de.hecht.wasambi
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -37,10 +39,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Knows the networks in reach and decides when to be connected to them: while the user interface is
- * visible and while a schedule or the widget switches a light. Must only be used on the main thread.
+ * visible, while a schedule or the widget switches a light, and to the networks that are [kept].
+ * Must only be used on the main thread.
  */
 class NetworkManager(private val context: Context) {
     private val scope = MainScope()
@@ -54,7 +58,14 @@ class NetworkManager(private val context: Context) {
     private val _networks = MutableStateFlow(emptyList<CasambiNetwork>())
     val networks: StateFlow<List<CasambiNetwork>> = _networks.asStateFlow()
 
-    private var search: Job? = null
+    private val searching = MutableStateFlow(false)
+    private val kept = MutableStateFlow(emptySet<String>())
+
+    /** Whether somebody waits for a connection right now. */
+    private val urgent = MutableStateFlow(false)
+
+    /** Lets the app handle what arrives while the phone sleeps. */
+    private val wakeLock = TimedWakeLock(context, "Wasambi:network")
 
     /**
      * How many screens are visible. A new screen may become visible before the previous one is
@@ -70,13 +81,30 @@ class NetworkManager(private val context: Context) {
     fun start() {
         users++
         pendingStop?.cancel()
-        if (search != null) return
-        search = scope.launch {
-            observeBluetooth().collectLatest { enabled ->
+        searching.value = true
+        updateUrgency()
+    }
+
+    init {
+        @SuppressLint("MissingPermission") // Nothing is kept or searched without it.
+        scope.launch {
+            combine(observeBluetooth(), searching, kept, ::Triple).collectLatest { (enabled, searching, kept) ->
                 _bluetoothEnabled.value = enabled
-                if (enabled) search() else closeConnections()
+                if (!enabled) return@collectLatest closeConnections()
+                closeUnusedConnections()
+                kept.forEach { address -> connect(adapter!!.getRemoteDevice(address)) }
+                if (searching) search()
             }
         }
+    }
+
+    /**
+     * Stays connected to these networks, if they are known, until this is called again. When a
+     * network is out of reach, it's connected to as soon as it's in reach again.
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun keep(addresses: Set<String>) {
+        kept.value = addresses.filterTo(mutableSetOf()) { BluetoothAdapter.checkBluetoothAddress(it) }
     }
 
     /**
@@ -89,9 +117,8 @@ class NetworkManager(private val context: Context) {
         pendingStop?.cancel()
         pendingStop = scope.launch {
             delay(STOP_DELAY_MS)
-            search?.cancel()
-            search = null
-            closeUnusedConnections()
+            searching.value = false
+            updateUrgency()
         }
     }
 
@@ -120,11 +147,13 @@ class NetworkManager(private val context: Context) {
     suspend fun <T : Any> withNetwork(address: String, timeout: Duration, block: suspend (CasambiNetwork) -> T): T? {
         if (adapter?.isEnabled != true || store.load(address) == null) return null
         runningCommands++
+        updateUrgency()
         try {
             val network = connect(adapter.getRemoteDevice(address))
             return withTimeoutOrNull(timeout) { block(network) }
         } finally {
             runningCommands--
+            updateUrgency()
             closeUnusedConnections()
         }
     }
@@ -137,8 +166,14 @@ class NetworkManager(private val context: Context) {
         config.units.filter { it.fixture.isLight }.map { LightId(address, it.id) to it.name }
     }
 
+    private fun updateUrgency() {
+        urgent.value = searching.value || runningCommands > 0
+    }
+
     private fun closeUnusedConnections() {
-        if (search == null && runningCommands == 0) closeConnections()
+        if (urgent.value) return
+        val unused = connections.keys - kept.value
+        unused.forEach { connections.remove(it)?.cancel() }
     }
 
     private fun closeConnections() {
@@ -162,9 +197,15 @@ class NetworkManager(private val context: Context) {
     private fun connect(device: BluetoothDevice): CasambiNetwork {
         val address = device.address
         val network = _networks.value.find { it.address == address }
-            ?: CasambiNetwork(address, store, sessions, scope).also { new -> _networks.update { it + new } }
+            ?: CasambiNetwork(address, store, sessions, scope, urgent, ::onActivity)
+                .also { new -> _networks.update { it + new } }
         if (address !in connections) connections[address] = scope.launch { network.run(device) }
         return network
+    }
+
+    /** Called on a Bluetooth thread. A light may have been switched, and HCL may need to adjust it. */
+    private fun onActivity() {
+        if (!urgent.value) wakeLock.hold(ACTIVITY_WAKE_LOCK)
     }
 
     /** Deletes the stored key, so that the password has to be entered again. */
@@ -203,5 +244,8 @@ class NetworkManager(private val context: Context) {
 
         const val SCHEDULE_TIMEOUT_MS = 60_000L
         const val TOGGLE_TIMEOUT_MS = 15_000L
+
+        /** Enough to adjust a light that was turned on, or to connect again after the connection was lost. */
+        val ACTIVITY_WAKE_LOCK = 10.seconds
     }
 }

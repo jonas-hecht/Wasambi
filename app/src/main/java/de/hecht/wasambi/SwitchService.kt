@@ -17,8 +17,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.IBinder
-import android.os.PowerManager
-import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -50,15 +48,13 @@ class SwitchService : Service() {
         startForeground(NOTIFICATION_RUNNING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
 
         val commands = intent?.let(::readCommands).orEmpty()
-        val refreshDaylight = intent?.getBooleanExtra(EXTRA_REFRESH_DAYLIGHT, false) == true
         running++
         scope.launch {
             val jobs = commands.map { command -> launch { run(command) } }
-            if (refreshDaylight) launch { wasambi.hcl.refresh() }.join()
             jobs.forEach { it.join() }
             running--
             if (running == 0) {
-                releaseWakeLock()
+                wakeLock(this@SwitchService).release()
                 stopSelf()
             }
         }
@@ -130,43 +126,17 @@ class SwitchService : Service() {
         private const val NOTIFICATION_FAILED = 2
 
         private const val EXTRA_RAMPS = "ramps"
-        private const val EXTRA_REFRESH_DAYLIGHT = "refresh_daylight"
 
         /** Enough to connect and to ramp up a light. */
         private val WAKE_LOCK_TIMEOUT = 2.minutes
 
-        private var wakeLock: PowerManager.WakeLock? = null
-        private var wakeLockUntil = 0L
+        private var wakeLock: TimedWakeLock? = null
 
-        /** Keeps the phone awake for at least [duration], even if it was already kept awake before. */
-        private fun holdWakeLock(context: Context, duration: Duration) {
-            val until = SystemClock.elapsedRealtime() + duration.inWholeMilliseconds
-            if (until <= wakeLockUntil) return
-            wakeLockUntil = until
-            // This replaces the previous timeout.
-            wakeLock(context).acquire(duration.inWholeMilliseconds)
-        }
+        private fun wakeLock(context: Context): TimedWakeLock =
+            wakeLock ?: TimedWakeLock(context.applicationContext, "Wasambi:switch").also { wakeLock = it }
 
-        private fun releaseWakeLock() {
-            wakeLockUntil = 0
-            wakeLock?.run { if (isHeld) release() }
-        }
-
-        private fun wakeLock(context: Context): PowerManager.WakeLock = wakeLock
-            ?: context.getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Wasambi:switch")
-                .apply { setReferenceCounted(false) }
-                .also { wakeLock = it }
-
-        /**
-         * @param refreshDaylight whether to adjust the lights that follow the daylight
-         * @return false if the app isn't allowed to use Bluetooth or to start the service now
-         */
-        fun start(
-            context: Context,
-            commands: List<SwitchCommand> = emptyList(),
-            refreshDaylight: Boolean = false,
-        ): Boolean {
+        /** @return false if the app isn't allowed to use Bluetooth or to start the service now */
+        fun start(context: Context, commands: List<SwitchCommand>): Boolean {
             if (context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
                 PackageManager.PERMISSION_GRANTED
             ) {
@@ -174,10 +144,7 @@ class SwitchService : Service() {
                 return false
             }
             // Otherwise the phone may fall asleep before the light is switched.
-            holdWakeLock(
-                context.applicationContext,
-                WAKE_LOCK_TIMEOUT + (commands.mapNotNull { it.rampUp }.maxOrNull() ?: Duration.ZERO),
-            )
+            wakeLock(context).hold(WAKE_LOCK_TIMEOUT + (commands.mapNotNull { it.rampUp }.maxOrNull() ?: Duration.ZERO))
             try {
                 context.startForegroundService(
                     Intent(context, SwitchService::class.java)
@@ -192,13 +159,12 @@ class SwitchService : Service() {
                                 }
                             }.toIntArray(),
                         )
-                        .putExtra(EXTRA_RAMPS, commands.map { it.rampUp?.inWholeMilliseconds ?: 0 }.toLongArray())
-                        .putExtra(EXTRA_REFRESH_DAYLIGHT, refreshDaylight),
+                        .putExtra(EXTRA_RAMPS, commands.map { it.rampUp?.inWholeMilliseconds ?: 0 }.toLongArray()),
                 )
             } catch (e: ForegroundServiceStartNotAllowedException) {
                 // Happens when the app is in the background and Android doesn't make an exception.
                 Log.w(TAG, "Not allowed to switch lights now", e)
-                releaseWakeLock()
+                wakeLock(context).release()
                 return false
             }
             return true

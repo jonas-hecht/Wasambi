@@ -28,19 +28,49 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
+/**
+ * @param reported whether the network told us about the light since we connected. Before that,
+ *     [online] doesn't mean anything.
+ * @param starts changes whenever the light seems to get power again, see [hasStarted]
+ */
 data class Light(
     val unit: UnitConfig,
     val state: UnitState,
     val online: Boolean = false,
     private val on: Boolean = false,
+    val reported: Boolean = false,
+    val starts: Int = 0,
 ) {
     val id: Int get() = unit.id
     val name: String get() = unit.name
 
     val isOn: Boolean
         get() = on && state.isSwitchedOn != false && state.brightness != 0f
+
+    /** Whether the network can't reach the light, most likely because a wall switch cut its power. */
+    val hasNoPower: Boolean
+        get() = reported && !online
+
+    /**
+     * Whether [report] means that a wall switch just gave the light its power back. The network
+     * needs a while to notice that a light is gone. If it comes back before that, the only sign is
+     * that it reports the same state again, which lights otherwise only do after a command.
+     *
+     * @param expected whether the light may report for another reason, e.g. a command
+     */
+    fun hasStarted(report: UnitReport, expected: Boolean): Boolean =
+        reported && report.online && (!online || !expected && isOn && report.on && report.state.contentEquals(state.bytes))
+
+    fun update(report: UnitReport, expected: Boolean): Light = copy(
+        state = UnitState(unit.fixture, report.state),
+        online = report.online,
+        on = report.on,
+        reported = true,
+        starts = if (hasStarted(report, expected)) starts + 1 else starts,
+    )
 }
 
 enum class NetworkStatus { LOADING, UNREGISTERED, PASSWORD_REQUIRED, LOGGING_IN, CONNECTING, CONNECTED }
@@ -54,12 +84,20 @@ data class NetworkState(
     val lights: List<Light> = emptyList(),
 )
 
-/** A Casambi network in reach and the lights in it. Must only be used on the main thread. */
+/**
+ * A Casambi network in reach and the lights in it. Must only be used on the main thread.
+ *
+ * @param urgent whether somebody needs the connection soon. Otherwise, after a failed attempt, the
+ *     next one waits until the network is in reach, which uses little power, but may take a while.
+ * @param onActivity see [CasambiConnection]
+ */
 class CasambiNetwork(
     val address: String,
     private val store: NetworkStore,
     private val sessions: SessionStore,
     private val scope: CoroutineScope,
+    private val urgent: StateFlow<Boolean> = MutableStateFlow(true),
+    private val onActivity: () -> Unit = {},
 ) {
     private val _state = MutableStateFlow(NetworkState())
     val state: StateFlow<NetworkState> = _state.asStateFlow()
@@ -74,6 +112,10 @@ class CasambiNetwork(
     private val held = mutableMapOf<Int, Hold>()
 
     private class Hold(val job: Job, var report: UnitReport?)
+
+    /** When the last command was sent to each unit, and when we connected. */
+    private val commandTimes = mutableMapOf<Int, TimeSource.Monotonic.ValueTimeMark>()
+    private var connectedTime = TimeSource.Monotonic.markNow()
 
     /** Units that change gradually right now, see [rampUp] and [fadeTo]. */
     private val transitions = mutableMapOf<Int, Job>()
@@ -93,10 +135,22 @@ class CasambiNetwork(
             lights = config.units.filter { it.fixture.isLight }.map { Light(it, it.fixture.defaultState) },
         )
         var staleLinks = 0
+        var failures = 0
         while (true) {
             var retryDelay = RECONNECT_DELAY_MS
             try {
-                connect(device, config) { staleLinks = 0 }
+                if (failures > 0 && !urgent.value) {
+                    waitInReach(device, config) {
+                        staleLinks = 0
+                        failures = 0
+                    }
+                } else {
+                    connect(device, config) {
+                        staleLinks = 0
+                        failures = 0
+                    }
+                }
+                failures++
             } catch (_: StaleLinkException) {
                 // Connecting again too early would keep the link alive forever.
                 staleLinks++
@@ -104,12 +158,13 @@ class CasambiNetwork(
                 Log.i(TAG, "Waiting $retryDelay ms for the previous link to $address to close")
             } catch (e: IOException) {
                 Log.w(TAG, "No connection to $address", e)
+                failures++
             } finally {
                 pendingOperations.clear()
                 _state.update { state ->
                     state.copy(
                         status = NetworkStatus.CONNECTING,
-                        lights = state.lights.map { it.copy(online = false) },
+                        lights = state.lights.map { it.copy(online = false, reported = false) },
                     )
                 }
             }
@@ -117,22 +172,48 @@ class CasambiNetwork(
         }
     }
 
+    /**
+     * Connects as soon as the network is in reach, unless the connection becomes [urgent] before.
+     * Then this returns, so that the caller tries hard instead.
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private suspend fun waitInReach(device: BluetoothDevice, config: NetworkConfig, onConnected: () -> Unit) =
+        coroutineScope {
+            Log.i(TAG, "Waiting for $address to be in reach")
+            lateinit var watcher: Job
+            val attempt = launch {
+                connect(device, config, whenInReach = true) {
+                    watcher.cancel()
+                    onConnected()
+                }
+            }
+            watcher = launch {
+                urgent.first { it }
+                attempt.cancel()
+            }
+            attempt.join()
+            watcher.cancel()
+        }
+
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     private suspend fun connect(
         device: BluetoothDevice,
         config: NetworkConfig,
+        whenInReach: Boolean = false,
         onConnected: () -> Unit,
     ) = coroutineScope {
-        val connection = CasambiConnection(device, config.key, sessions)
+        val connection = CasambiConnection(device, config.key, sessions, onActivity)
         val sender = launch(start = CoroutineStart.LAZY) { sendOperations(connection) }
         try {
             connection.run(
                 onConnected = {
+                    connectedTime = TimeSource.Monotonic.markNow()
                     _state.update { it.copy(status = NetworkStatus.CONNECTED) }
                     sender.start()
                     onConnected()
                 },
                 onReport = ::onReport,
+                whenInReach = whenInReach,
             )
         } finally {
             sender.cancel()
@@ -274,7 +355,10 @@ class CasambiNetwork(
         return state.value.light(unitId)?.isOn == true
     }
 
-    /** Changes the light to [target] smoothly. Stops when the user changes it. */
+    /**
+     * Changes the light to [target] smoothly. Stops when the user changes it. Repeats the last step
+     * if it gets lost, for example because the light has just got power and isn't ready yet.
+     */
     fun fadeTo(light: Light, target: UnitState, duration: Duration) {
         val from = light.state
         val steps = (duration / RAMP_INTERVAL).toInt().coerceAtLeast(1)
@@ -282,6 +366,14 @@ class CasambiNetwork(
             for (step in 1..steps) {
                 enqueue(Operation.setState(light.id, from.interpolate(target, step.toFloat() / steps)))
                 if (step < steps) delay(RAMP_INTERVAL)
+            }
+            val brightness = target.brightness ?: return@launch
+            repeat(FINAL_ATTEMPTS) {
+                delay(FADE_CONFIRMATION)
+                val current = state.value.light(light.id)?.takeIf { it.online && it.isOn } ?: return@launch
+                if (abs((current.state.brightness ?: return@launch) - brightness) * MAX_LEVEL < 2) return@launch
+                Log.i(TAG, "Unit ${light.id} missed a command")
+                enqueue(Operation.setState(light.id, target))
             }
         }
         transitions.put(light.id, fade)?.cancel()
@@ -297,6 +389,7 @@ class CasambiNetwork(
 
     private fun enqueue(operation: Operation) {
         pendingOperations[operation.unitId] = operation
+        commandTimes[operation.unitId] = TimeSource.Monotonic.markNow()
         operationsAvailable.trySend(Unit)
     }
 
@@ -335,12 +428,9 @@ class CasambiNetwork(
         if (hold != null) hold.report = report else applyReport(report)
     }
 
-    private fun applyReport(report: UnitReport) = updateLight(report.unitId) {
-        it.copy(
-            state = UnitState(it.unit.fixture, report.state),
-            online = report.online,
-            on = report.on,
-        )
+    private fun applyReport(report: UnitReport) {
+        val lastReason = maxOf(connectedTime, commandTimes[report.unitId] ?: connectedTime)
+        updateLight(report.unitId) { it.update(report, expected = lastReason.elapsedNow() < REPORT_DELAY) }
     }
 
     private fun updateLight(id: Int, transform: (Light) -> Light) = _state.update { state ->
@@ -364,5 +454,11 @@ class CasambiNetwork(
         /** How much brighter than requested a light may report to be before we assume somebody else changed it. */
         const val RAMP_TOLERANCE = 13
         const val FINAL_ATTEMPTS = 3
+
+        /** Lights report about 0.1 seconds after they received a command. */
+        val FADE_CONFIRMATION = 1.seconds
+
+        /** Reports that arrive later have nothing to do with a command or a new connection. */
+        val REPORT_DELAY = 5.seconds
     }
 }

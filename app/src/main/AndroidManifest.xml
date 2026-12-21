@@ -51,6 +51,11 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <service
+            android:name=".hcl.DaylightService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
         <receiver
             android:name=".schedule.ScheduleReceiver"
             android:exported="false">

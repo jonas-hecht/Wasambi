@@ -74,6 +74,10 @@
     <string name="ok">OK</string>
 
     <string name="channel_running">Switching lights</string>
+    <string name="channel_daylight">Following the daylight</string>
+    <string name="channel_daylight_description">Shown while Wasambi stays connected to lights that follow the daylight</string>
+    <string name="following_daylight">Following the daylight</string>
+    <string name="following_daylight_text">Stays connected to adjust lights as soon as they are turned on</string>
     <string name="channel_failed">Failed schedules</string>
     <string name="switching_lights">Switching lights…</string>
     <string name="schedule_on_failed">%1$s couldn\'t be turned on</string>
