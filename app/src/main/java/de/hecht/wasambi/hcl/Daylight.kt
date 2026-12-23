@@ -22,9 +22,10 @@ data class LightTarget(val brightness: Float, val kelvin: Int)
  * at noon.
  *
  * In the afternoon and evening, the values follow the clock instead. Otherwise, the early sunset in
- * winter would make people sleepy in the late afternoon. The light stays bright until [EVENING_START],
- * becomes warm and dimmer until [EVENING], and reaches the night values at [NIGHT]. That follows the
- * recommendation to keep the light warm and dim in the last two to three hours before bedtime.
+ * winter would make people sleepy in the late afternoon. From noon to [EVENING_START], the light only
+ * declines slowly and stays fairly bright. Then it becomes warm and dimmer until [EVENING], and
+ * reaches the night values at [NIGHT]. That follows the recommendation to keep the light warm and dim
+ * in the last two to three hours before bedtime.
  *
  * The values are based on common practice (e.g. 2700 K to 5500 K in Home Assistant's Adaptive
  * Lighting) and on Brown et al., "Recommendations for daytime, evening, and nighttime indoor light
@@ -40,7 +41,7 @@ object Daylight {
     /** Above this, the light is at its brightest and coolest. Lower in winter, see [target]. */
     const val DAY_ELEVATION = 30.0
 
-    /** Until then, the light stays as bright and cool as at noon. */
+    /** The end of the slow decline that starts at noon, and the start of a faster one. */
     val EVENING_START: LocalTime = LocalTime.of(18, 0)
 
     /** Warm evening light. */
@@ -51,15 +52,18 @@ object Daylight {
 
     const val NIGHT_KELVIN = 2200
     const val SUNRISE_KELVIN = 2700
+    const val EVENING_START_KELVIN = 4000
     const val EVENING_KELVIN = 2700
     const val DAY_KELVIN = 5500
 
     const val NIGHT_BRIGHTNESS = 0.4f
     const val SUNRISE_BRIGHTNESS = 0.7f
+    const val EVENING_START_BRIGHTNESS = 0.9f
     const val EVENING_BRIGHTNESS = 0.7f
     const val DAY_BRIGHTNESS = 1f
 
     private val day = LightTarget(DAY_BRIGHTNESS, DAY_KELVIN)
+    private val eveningStart = LightTarget(EVENING_START_BRIGHTNESS, EVENING_START_KELVIN)
     private val evening = LightTarget(EVENING_BRIGHTNESS, EVENING_KELVIN)
     private val night = LightTarget(NIGHT_BRIGHTNESS, NIGHT_KELVIN)
 
@@ -69,7 +73,7 @@ object Daylight {
         if (time <= noon) return morningTarget(time, location)
         // Usually the day values, but less near the poles in winter. Taking the lower values avoids a jump.
         val atNoon = morningTarget(noon, location)
-        val byClock = eveningTarget(localTime.toLocalTime())
+        val byClock = afternoonTarget(localTime.toLocalTime(), noon.atZone(zone).toLocalTime())
         return LightTarget(
             brightness = minOf(atNoon.brightness, byClock.brightness),
             kelvin = minOf(atNoon.kelvin, byClock.kelvin),
@@ -89,9 +93,10 @@ object Daylight {
         }
     }
 
-    private fun eveningTarget(time: LocalTime): LightTarget = when {
-        time < EVENING_START -> day
-        time < EVENING -> lerp(day, evening, smoothStep(fraction(time, EVENING_START, EVENING)))
+    private fun afternoonTarget(time: LocalTime, noon: LocalTime): LightTarget = when {
+        // Evenly, so that it's as slow as possible.
+        time < EVENING_START -> lerp(day, eveningStart, fraction(time, noon, EVENING_START).toFloat())
+        time < EVENING -> lerp(eveningStart, evening, smoothStep(fraction(time, EVENING_START, EVENING)))
         time < NIGHT -> lerp(evening, night, smoothStep(fraction(time, EVENING, NIGHT)))
         else -> night
     }

@@ -28,15 +28,16 @@ light is on. In the morning they follow the sun: warm (2200 K) and dimmed (40 %)
 rising from dawn on to cool (5500 K) and full brightness at the latest at noon. Because these values
 depend on the sun and not on the clock, they follow the seasons: on a winter morning the light stays
 warm and dim until it gets light outside. In the afternoon and evening they follow the clock
-instead, so that an early sunset in winter doesn't make you sleepy: full light until 18:00, warm
-(2700 K, 70 %) at 20:00 and the night values at 22:00, which suits a bedtime around 22:00 to 23:00.
-The sun is calculated for the main city of the phone's time zone, or for the phone's location if you
-turn that on in the settings. Changing a light yourself pauses it until the light is turned off, no
-matter if with the app or with a wall switch that cuts its power. While a light follows the
-daylight, the app stays connected to it in the background, which a notification shows. That way, a
-light that is turned on with a wall switch is adjusted as soon as the network reports it, as long as
-the phone is near. When the phone comes back in reach, the app connects again by itself. An idle
-connection needs hardly any power, because nothing is sent until a light changes.
+instead, so that an early sunset in winter doesn't make you sleepy: a slow decline from noon to 4000
+K and 90 % at 18:00, then warm light (2700 K, 70 %) at 20:00 and the night values at 22:00, which
+suits a bedtime around 22:00 to 23:00. The sun is calculated for the main city of the phone's time
+zone, or for the phone's location if you turn that on in the settings. Changing a light yourself
+pauses it until the light is turned off, no matter if with the app or with a wall switch that cuts
+its power. While a light follows the daylight, the app stays connected to it in the background,
+which a notification shows. That way, a light that is turned on with a wall switch is adjusted as
+soon as the network reports it, as long as the phone is near. When the phone comes back in reach,
+the app connects again by itself. An idle connection needs hardly any power, because nothing is sent
+until a light changes.
 
 Only "Evolution" networks are supported, not "Classic" ones.
 

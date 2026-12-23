@@ -53,10 +53,10 @@
     <string name="daylight_now">Now: %1$s</string>
     <string name="daylight_paused">Paused because the light was changed. It continues when the light is turned off.</string>
     <string name="resume">Resume</string>
-    <string name="daylight_times">Brightens from dawn at %1$s, dims from %2$s until %3$s</string>
+    <string name="daylight_times">Brightens from dawn at %1$s, dims slowly after noon and faster from %2$s until %3$s</string>
     <string name="location_time_zone">The sun is calculated for %1$s, from the time zone</string>
     <string name="location_coordinates">The sun is calculated for your location, about %1$s, %2$s</string>
-    <string name="daylight_no_dawn">No dawn today, dims from %1$s until %2$s</string>
+    <string name="daylight_no_dawn">No dawn today, dims slowly after noon and faster from %1$s until %2$s</string>
     <string name="use_my_location">Use my location</string>
     <string name="locating">Locating…</string>
     <string name="location_failed">The location isn\'t available right now. Please try again later.</string>

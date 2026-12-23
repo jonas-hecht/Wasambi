@@ -36,20 +36,34 @@ class DaylightTest {
 
     @Test
     fun `reaches day values at noon in winter`() {
-        assertEquals(day, target("2026-12-21T12:15"))
+        assertEquals(day, target("2026-12-21T12:04"))
     }
 
     @Test
     fun `reaches day values in the morning in summer`() {
         assertEquals(day, target("2026-06-21T10:00"))
-        assertEquals(day, target("2026-06-21T16:00"))
+        assertEquals(day, target("2026-06-21T13:00"))
     }
 
     @Test
     fun `stays bright after an early sunset`() {
         // The sun sets at 15:54.
-        assertEquals(day, target("2026-12-21T17:00"))
-        assertEquals(day, target("2026-12-21T18:00"))
+        val afterSunset = target("2026-12-21T17:00")
+        assertTrue(afterSunset.kelvin > Daylight.EVENING_START_KELVIN)
+        assertTrue(afterSunset.brightness > Daylight.EVENING_START_BRIGHTNESS)
+    }
+
+    @Test
+    fun `declines slowly in the afternoon`() {
+        val eveningStart = LightTarget(Daylight.EVENING_START_BRIGHTNESS, Daylight.EVENING_START_KELVIN)
+        for (date in listOf("2026-12-21", "2026-06-21")) {
+            val hourly = (14..18).map { target("${date}T$it:00") }
+            hourly.zipWithNext { earlier, later ->
+                assertTrue(earlier.kelvin - later.kelvin in 200..350)
+                assertTrue(earlier.brightness - later.brightness in 0.01f..0.03f)
+            }
+            assertEquals(eveningStart, hourly.last())
+        }
     }
 
     @Test
@@ -60,7 +74,7 @@ class DaylightTest {
             assertEquals(night, target("${day}T22:00"))
             assertEquals(night, target("${day}T23:30"))
             val windingDown = target("${day}T19:00")
-            assertTrue(windingDown.kelvin in Daylight.EVENING_KELVIN..Daylight.DAY_KELVIN)
+            assertTrue(windingDown.kelvin in Daylight.EVENING_KELVIN..Daylight.EVENING_START_KELVIN)
         }
     }
 
